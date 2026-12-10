@@ -43,13 +43,17 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           case "$tag" in
             telegram-v*)
-              echo "program=telegram" >> "$GITHUB_OUTPUT"
-              echo "config=.goreleaser.telegram.yaml" >> "$GITHUB_OUTPUT"
+              program=telegram
+              config=.goreleaser.telegram.yaml
+              echo "program=$program" >> "$GITHUB_OUTPUT"
+              echo "config=$config" >> "$GITHUB_OUTPUT"
               version="${tag#telegram-v}"
               ;;
             netease-v*)
-              echo "program=netease" >> "$GITHUB_OUTPUT"
-              echo "config=.goreleaser.netease.yaml" >> "$GITHUB_OUTPUT"
+              program=netease
+              config=.goreleaser.netease.yaml
+              echo "program=$program" >> "$GITHUB_OUTPUT"
+              echo "config=$config" >> "$GITHUB_OUTPUT"
               version="${tag#netease-v}"
               ;;
             *)
