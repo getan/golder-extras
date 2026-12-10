@@ -60,6 +60,18 @@ func RunUI(ctx context.Context, state State, in io.Reader, out io.Writer) error 
 			readChat(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/read ")))
 		case strings.HasPrefix(line, "/send "):
 			send(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/send ")))
+		case strings.HasPrefix(line, "/search "):
+			searchChats(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/search ")))
+		case strings.HasPrefix(line, "/find "):
+			searchOneChat(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/find ")))
+		case strings.HasPrefix(line, "/markread "):
+			markReadCmd(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/markread ")))
+		case line == "/pending":
+			listPending(ctx, state, out)
+		case strings.HasPrefix(line, "/approve "):
+			answerConfirm(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/approve ")), true)
+		case strings.HasPrefix(line, "/deny "):
+			answerConfirm(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/deny ")), false)
 		case strings.HasPrefix(line, "/open "):
 			openMedia(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/open ")), false)
 		case strings.HasPrefix(line, "/play "):
@@ -74,6 +86,12 @@ func printUIHelp(out io.Writer) {
 	fmt.Fprintln(out, "commands: /chats  /read <chat-id> [limit]  /send <chat-id> <text>")
 	fmt.Fprintln(out, "          /open <chat-id> <msg-id>   show or save an attachment")
 	fmt.Fprintln(out, "          /play <chat-id> <msg-id>   play a voice note or audio file")
+	fmt.Fprintln(out, "          /search <query>            search every chat")
+	fmt.Fprintln(out, "          /find <chat-id> <query>    search one chat")
+	fmt.Fprintln(out, "          /markread <chat-id> [msg]  mark a chat read")
+	fmt.Fprintln(out, "          /pending                   list sends waiting for approval")
+	fmt.Fprintln(out, "          /approve <id> | /deny <id> approve or refuse a pending send")
+	fmt.Fprintln(out, "          /read [chat-id]            read one chat, or refresh the list")
 	fmt.Fprintln(out, "          /status  /quit")
 }
 

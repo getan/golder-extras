@@ -166,17 +166,62 @@ func chatFromPeer(peer tg.PeerClass, users map[int64]*tg.User, chats map[int64]t
 	return Chat{}, false
 }
 
+// resolveChat turns a bare id into a peer. The dialog page is tried first
+// because that call also returns the title and unread count for free, but it is
+// not the boundary of what can be addressed: an id from an older conversation
+// is resolved explicitly instead of being rejected.
 func resolveChat(ctx context.Context, api *tg.Client, chatID int64) (Chat, error) {
-	chats, err := listChats(ctx, api, 100)
-	if err != nil {
-		return Chat{}, err
-	}
-	for _, c := range chats {
-		if c.ID == chatID {
-			return c, nil
+	if chats, err := listChats(ctx, api, 100); err == nil {
+		for _, c := range chats {
+			if c.ID == chatID {
+				return c, nil
+			}
 		}
 	}
-	return Chat{}, fmt.Errorf("chat %d is not in the newest dialogs; list chats again", chatID)
+	return lookupPeer(ctx, api, chatID)
+}
+
+// lookupPeer resolves one id without the dialog-page limit. getPeerDialogs
+// accepts a bare peer reference and answers with the full user/chat/channel
+// constructor, which is where the access_hash a peer needs comes from.
+//
+// Telegram ids are positive within their own type, and the same numeric id can
+// exist as a user and as a channel, so the request carries the id in all three
+// shapes at once. Only the shape the server recognizes comes back; that is
+// cheaper and less error-prone than guessing the type from the id range.
+func lookupPeer(ctx context.Context, api *tg.Client, chatID int64) (Chat, error) {
+	dialogs := []tg.InputDialogPeerClass{
+		&tg.InputDialogPeer{Peer: &tg.InputPeerUser{UserID: chatID}},
+		&tg.InputDialogPeer{Peer: &tg.InputPeerChat{ChatID: chatID}},
+		&tg.InputDialogPeer{Peer: &tg.InputPeerChannel{ChannelID: chatID}},
+	}
+	res, err := api.MessagesGetPeerDialogs(ctx, dialogs)
+	if err != nil {
+		return Chat{}, fmt.Errorf("resolve chat %d: %w", chatID, err)
+	}
+	byUser := make(map[int64]*tg.User, len(res.Users))
+	for _, u := range res.Users {
+		if user, ok := u.(*tg.User); ok {
+			byUser[user.ID] = user
+		}
+	}
+	byChat := make(map[int64]tg.ChatClass, len(res.Chats))
+	for _, c := range res.Chats {
+		switch v := c.(type) {
+		case *tg.Chat:
+			byChat[v.ID] = v
+		case *tg.Channel:
+			byChat[v.ID] = v
+		}
+	}
+	for _, dc := range res.Dialogs {
+		if d, ok := dc.(*tg.Dialog); ok {
+			if chat, ok := chatFromPeer(d.Peer, byUser, byChat); ok && chat.ID == chatID {
+				return chat, nil
+			}
+		}
+	}
+	return Chat{}, fmt.Errorf("chat %d not found: Telegram did not return it by id (it may be a private peer this account is not part of)", chatID)
 }
 
 // readHistory returns the newest messages of one chat, oldest first.

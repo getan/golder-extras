@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/gotd/td/telegram"
@@ -18,6 +19,11 @@ type Daemon struct {
 	State   State
 	AppID   int
 	AppHash string
+
+	// Confirm gates outbound sends. nil means the daemon answers only its own
+	// terminal, which is the safe default: an unattended daemon cannot be made
+	// to send by a client that never asked a person.
+	Confirm *Confirmer
 }
 
 type chatsParams struct {
@@ -32,6 +38,31 @@ type readParams struct {
 type sendParams struct {
 	ChatID int64  `json:"chat_id"`
 	Text   string `json:"text"`
+
+	// ConfirmID is the ticket returned by a previous send request. A call
+	// without it never sends: it asks for a confirmation instead.
+	ConfirmID string `json:"confirm_id,omitempty"`
+}
+
+type searchParams struct {
+	Query  string `json:"query"`
+	ChatID int64  `json:"chat_id,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+type confirmParams struct {
+	ID      string `json:"id"`
+	Approve bool   `json:"approve"`
+}
+
+type markReadParams struct {
+	ChatID int64 `json:"chat_id"`
+	MaxID  int   `json:"max_id,omitempty"`
+}
+
+type markReadResult struct {
+	ChatID int64 `json:"chat_id"`
+	MaxID  int   `json:"max_id"`
 }
 
 type mediaParams struct {
@@ -92,10 +123,56 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				if err := decodeParams(req, &p); err != nil {
 					return nil, err
 				}
-				if err := sendMessage(ctx, client.API(), p.ChatID, p.Text); err != nil {
+				return d.send(ctx, client, p)
+			case "confirmations":
+				if d.Confirm == nil {
+					return []Confirmation{}, nil
+				}
+				return d.Confirm.Pending(), nil
+			case "confirm":
+				var p confirmParams
+				if err := decodeParams(req, &p); err != nil {
 					return nil, err
 				}
-				return sendResult{ChatID: p.ChatID, Sent: true}, nil
+				if d.Confirm == nil {
+					return nil, fmt.Errorf("this daemon has no confirmation gate")
+				}
+				switch {
+				case p.Approve:
+					if !d.Confirm.Approve(p.ID) {
+						return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ID)
+					}
+				default:
+					if !d.Confirm.Deny(p.ID) {
+						return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ID)
+					}
+				}
+				return map[string]bool{"ok": true}, nil
+			case "search":
+				var p searchParams
+				if err := decodeParams(req, &p); err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(p.Query) == "" {
+					return nil, fmt.Errorf("query is required")
+				}
+				if p.ChatID != 0 {
+					return searchInChat(ctx, client.API(), p.ChatID, p.Query, p.Limit)
+				}
+				return searchGlobal(ctx, client.API(), p.Query, p.Limit)
+			case "mark_read":
+				var p markReadParams
+				if err := decodeParams(req, &p); err != nil {
+					return nil, err
+				}
+				if p.ChatID == 0 {
+					return nil, fmt.Errorf("chat_id is required")
+				}
+				maxID, err := markRead(ctx, client.API(), p.ChatID, p.MaxID)
+				if err != nil {
+					return nil, err
+				}
+				return markReadResult{ChatID: p.ChatID, MaxID: maxID}, nil
 			case "media":
 				var p mediaParams
 				if err := decodeParams(req, &p); err != nil {
@@ -143,4 +220,42 @@ func CallOnce(ctx context.Context, state State, method string, params, out any) 
 // openLog opens the daemon log 0600, appending.
 func openLog(state State) (io.WriteCloser, error) {
 	return os.OpenFile(state.Log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+}
+
+// send enforces the confirmation gate.
+//
+// Without a ticket the call only registers a request and returns it: nothing is
+// transmitted, and the person sees the pending action in the daemon's terminal.
+// With a ticket the daemon looks up the registered action and sends exactly what
+// was approved, not what the second call happens to carry — a client cannot
+// approve "hi" and then send "transfer the money".
+func (d *Daemon) send(ctx context.Context, client *telegram.Client, p sendParams) (any, error) {
+	text := strings.TrimSpace(p.Text)
+	if text == "" {
+		return nil, fmt.Errorf("message text is empty")
+	}
+	if p.ChatID == 0 {
+		return nil, fmt.Errorf("chat_id is required")
+	}
+	if d.Confirm == nil {
+		return nil, fmt.Errorf("this daemon has no confirmation gate; send from the terminal UI")
+	}
+	if p.ConfirmID == "" {
+		conf, err := d.Confirm.Request("send", p.ChatID, text)
+		if err != nil {
+			return nil, err
+		}
+		return conf, nil
+	}
+	approved, ok := d.Confirm.Consume(p.ConfirmID)
+	if !ok {
+		return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ConfirmID)
+	}
+	if approved.ChatID != p.ChatID {
+		return nil, fmt.Errorf("confirmation %s was for chat %d, not %d", p.ConfirmID, approved.ChatID, p.ChatID)
+	}
+	if err := sendMessage(ctx, client.API(), approved.ChatID, approved.Summary); err != nil {
+		return nil, err
+	}
+	return sendResult{ChatID: approved.ChatID, Sent: true}, nil
 }

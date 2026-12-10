@@ -26,7 +26,7 @@ func formatTranscript(chatTitle string, msgs []Message) string {
 		who := speaker(m)
 		stamp := ""
 		if m.Date > 0 {
-			stamp = time.Unix(int64(m.Date), 0).Format("2006-01-02 15:04")
+			stamp = formatUnix(m.Date)
 		}
 		fmt.Fprintf(&b, "%s  %s\n", who, stamp)
 		if m.Text != "" {
@@ -80,4 +80,9 @@ func mediaDescription(m Media) string {
 		}
 		return fmt.Sprintf("file: %s, %s", name, humanSize(m.Size))
 	}
+}
+
+// formatUnix renders a Telegram timestamp in the reader's local zone.
+func formatUnix(sec int) string {
+	return time.Unix(int64(sec), 0).Format("2006-01-02 15:04")
 }

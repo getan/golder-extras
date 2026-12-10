@@ -14,6 +14,10 @@ never fight over state or start duplicate sessions.
 | `golder-telegram` | Telegram client with a terminal UI | MCP stdio bridge to the running instance |
 | `golder-netease` | NetEase Cloud Music player with a terminal UI | MCP stdio bridge to the running instance |
 
+`golder-telegram` is implemented. `golder-netease` is **not started**: the
+directory holds only a README, and [docs/research.md](docs/research.md) lists the
+three things that must be verified before any of it is written.
+
 ## Why not part of Golder
 
 These are messaging and entertainment clients with their own accounts, network
@@ -83,18 +87,22 @@ credentials to this table; logging in happens in the terminal UI.
 ```text
 telegram/   Telegram daemon, terminal UI and MCP adapter
 netease/    NetEase Cloud Music daemon, terminal UI and MCP adapter
-internal/   shared local RPC envelope
 docs/       research notes and the adapter contract
 ```
 
-The two programs share a small internal package for the local RPC envelope. They
-share no provider logic: mixing a messaging session and a music session would
-only couple their release cycles again.
+Each program carries its own local-RPC envelope today. There is no shared
+`internal/` package: the envelope is a line-delimited JSON request/response over
+a Unix socket, and `telegram/internal/tgcli/ipc.go` is the only implementation.
+When NetEase work begins and a second copy exists, the two should be extracted
+into a shared package then — shaped by two real call sites instead of guessed at
+now. They share no provider logic either way: mixing a messaging session and a
+music session would only couple their release cycles.
 
 ## Status
 
-Scaffolding. See [docs/research.md](docs/research.md) for the library choices
-and [docs/contract.md](docs/contract.md) for the adapter contract.
+`golder-telegram` is implemented here. `golder-netease` is research only. See
+[docs/research.md](docs/research.md) for the library choices and
+[docs/contract.md](docs/contract.md) for the adapter contract.
 
 ## License
 
