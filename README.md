@@ -90,44 +90,43 @@ go build -o ~/.local/bin/golder-telegram ./telegram/cmd/golder-telegram
 
 ### First run
 
-`golder-telegram` needs a Telegram *application* id and hash. They identify the
-client application, not your account: anyone can register one, and it is what
-Telegram attributes the API traffic to. The account credential is the session
-file the login creates, which never leaves your machine.
+One command does the first run:
 
-1. Register an application at <https://my.telegram.org> (API development tools).
-2. Export the two values:
+```sh
+golder-telegram login
+```
 
-   ```sh
-   export GOLDER_TELEGRAM_API_ID=1234567
-   export GOLDER_TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef
-   ```
+It asks for two things once, then never again:
 
-   Put them in your shell profile, or in the systemd/launchd unit that starts
-   the daemon. They are read on every start; nothing is baked into the binary,
-   so a released archive contains no credentials.
+1. **An application id and hash.** Telegram requires every client application to
+   have a pair; this is the protocol, not a choice made here. Get one free at
+   <https://my.telegram.org> → API development tools. It identifies the client
+   application, not your account.
+2. **The QR code.** Scan it from an already signed-in Telegram: Settings →
+   Devices → Link Desktop Device. If the account has 2FA, the password prompt
+   appears after the scan and is read without echo.
 
-3. Log in by scanning a QR code:
+The pair is saved to `~/.local/state/golder-telegram/api.json` (mode `0600`) and
+read on every later start, so the commands after this one need no setup at all.
+Nothing is baked into the release archive.
 
-   ```sh
-   golder-telegram login
-   ```
+Two environment variables still win over the saved file, for a systemd unit, a
+CI job, or a second account with a different application:
 
-   Scan the printed code from an already signed-in Telegram: Settings → Devices
-   → Link Desktop Device. If the account has 2FA, the password prompt appears
-   after the scan and is read without echo.
+```sh
+export GOLDER_TELEGRAM_API_ID=1234567
+export GOLDER_TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef
+```
 
-4. Start the daemon and attach the terminal UI:
+Then start the daemon and attach the terminal UI:
 
-   ```sh
-   golder-telegram up      # starts the daemon in the background, then the UI
-   ```
+```sh
+golder-telegram up      # starts the daemon in the background, then the UI
+```
 
-   `up` is a convenience: `golder-telegram daemon` runs the same thing in the
-   foreground (useful under a service manager), and `golder-telegram ui`
-   attaches to a daemon that is already running.
-
-5. Stop it with `golder-telegram stop`.
+`up` is a convenience: `golder-telegram daemon` runs the same thing in the
+foreground (useful under a service manager), and `golder-telegram ui` attaches
+to a daemon that is already running. Stop it with `golder-telegram stop`.
 
 `login` refuses to run while the daemon is up: two clients writing one session
 file corrupt it. Stop the daemon, log in, start it again.

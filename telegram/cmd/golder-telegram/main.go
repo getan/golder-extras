@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -79,7 +78,7 @@ func run(args []string, out, errOut io.Writer) error {
 
 	switch command {
 	case "daemon":
-		id, hash, err := credentials()
+		creds, err := tgcli.ReadCredentials(state)
 		if err != nil {
 			return err
 		}
@@ -90,7 +89,7 @@ func run(args []string, out, errOut io.Writer) error {
 		defer logFile.Close()
 		logf := func(format string, a ...any) { fmt.Fprintf(logFile, format+"\n", a...) }
 		fmt.Fprintln(out, "golder-telegram daemon serving", state.Socket)
-		return tgcli.Daemon{State: state, AppID: id, AppHash: hash}.Run(ctx, logf)
+		return tgcli.Daemon{State: state, AppID: creds.ID, AppHash: creds.Hash}.Run(ctx, logf)
 	case "login":
 		return tgcli.LoginCommand(ctx, state, out)
 	case "mcp":
@@ -148,16 +147,4 @@ func usage(out io.Writer) {
   golder-telegram print-config  print a Golder [mcp.servers.telegram] table
 
 Environment: GOLDER_TELEGRAM_API_ID, GOLDER_TELEGRAM_API_HASH (from my.telegram.org)`)
-}
-
-func credentials() (int, string, error) {
-	raw, hash := os.Getenv("GOLDER_TELEGRAM_API_ID"), os.Getenv("GOLDER_TELEGRAM_API_HASH")
-	if raw == "" || hash == "" {
-		return 0, "", errors.New("set GOLDER_TELEGRAM_API_ID and GOLDER_TELEGRAM_API_HASH (register an application at my.telegram.org)")
-	}
-	id, err := strconv.Atoi(raw)
-	if err != nil || id <= 0 {
-		return 0, "", fmt.Errorf("GOLDER_TELEGRAM_API_ID %q is not a positive number", raw)
-	}
-	return id, hash, nil
 }

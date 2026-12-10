@@ -19,7 +19,7 @@ func LoginCommand(ctx context.Context, state State, out io.Writer) error {
 		_ = conn.Close()
 		return errors.New("the daemon is running and owns the session; stop it first (`golder-telegram stop`), then log in")
 	}
-	id, hash, err := apiCredentials()
+	creds, err := ensureCredentials(state, os.Stdin, out)
 	if err != nil {
 		return err
 	}
@@ -36,7 +36,7 @@ func LoginCommand(ctx context.Context, state State, out io.Writer) error {
 		return strings.TrimSpace(string(b)), nil
 	}
 	return Login(ctx, state, LoginOptions{
-		AppID: id, AppHash: hash, Password: password, Out: out,
+		AppID: creds.ID, AppHash: creds.Hash, Password: password, Out: out,
 		Show: func(t Token) error {
 			fmt.Fprintln(out)
 			if t.ASCII != "" {
