@@ -60,29 +60,84 @@ func (c *Client) QRLogin(ctx context.Context, out io.Writer, render func(string)
 		if len(body) > 0 {
 			_ = json.Unmarshal(body, &st)
 		}
-		switch st.Code {
-		case 800:
-			return fmt.Errorf("qr login: the code expired")
-		case 801:
-			continue // waiting for the scan
-		case 802:
+		switch stateOf(st.Code) {
+		case qrWaiting:
+			continue
+		case qrScanned:
 			fmt.Fprintln(out, "scanned; confirm on the phone")
 			continue
+		case qrExpired:
+			return fmt.Errorf("qr login: the code expired; run `golder-netease login` again")
+		case qrRisky:
+			return fmt.Errorf("qr login: the provider flagged this login as risky (8821); try again later or use `login -cookie`")
+		case qrRejected:
+			// Any other code is genuinely unexpected, and the body usually says
+			// why. Report both rather than just the number.
+			msg := strings.TrimSpace(st.Message)
+			if msg == "" {
+				msg = strings.TrimSpace(string(body))
+				if len(msg) > 200 {
+					msg = msg[:200]
+				}
+			}
+			return fmt.Errorf("qr login: unexpected status %d: %s", st.Code, msg)
 		}
 		if code != 200 {
-			return fmt.Errorf("qr login: server returned %v", code)
+			return fmt.Errorf("qr login: check returned %v", code)
 		}
-		// Anything else is treated as success only if a jar resulted: the
-		// library writes the session cookies into the global jar, which is the
-		// real proof of login.
+		// A 803 with no cookie is not a usable login: the library writes the
+		// session cookies into the global jar, and that jar is the actual proof.
 		if !c.HasCookies() {
-			return fmt.Errorf("qr login: confirmed but no session cookie was issued")
+			return fmt.Errorf("qr login: the scan was accepted but no session cookie was issued")
 		}
 		if err := c.Save(); err != nil {
 			return fmt.Errorf("save login: %w", err)
 		}
 		fmt.Fprintln(out, "logged in")
 		return nil
+	}
+}
+
+// qrState is the meaning of the provider's poll status, named so the loop reads
+// as a state machine and the mapping can be tested without a network.
+type qrState int
+
+const (
+	// qrConfirmed is 803: the person approved on the phone.
+	qrConfirmed qrState = iota
+	// qrWaiting is 801: nobody has scanned the code yet.
+	qrWaiting
+	// qrScanned is 802: scanned, waiting for the person to confirm.
+	qrScanned
+	// qrExpired is 800: the code timed out.
+	qrExpired
+	// qrRisky is 8821: the provider thinks this login looks automated.
+	qrRisky
+	// qrRejected is any code this program does not recognize.
+	qrRejected
+)
+
+// stateOf maps the provider's poll code to a state.
+//
+// These numbers are the provider's API, not a choice made here: the upstream
+// library's own integration test documents the same set. The earlier version of
+// this loop handled 800/801/802 and then treated everything else as "the server
+// returned an error", so a successful scan failed with "server returned 803" —
+// 803 is the success code.
+func stateOf(code int) qrState {
+	switch code {
+	case 803:
+		return qrConfirmed
+	case 801:
+		return qrWaiting
+	case 802:
+		return qrScanned
+	case 800:
+		return qrExpired
+	case 8821:
+		return qrRisky
+	default:
+		return qrRejected
 	}
 }
 
