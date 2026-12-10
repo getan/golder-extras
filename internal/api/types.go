@@ -30,11 +30,15 @@ type PlayURL struct {
 	Duration int    `json:"duration_ms,omitempty"`
 }
 
-// Account is the login status.
+// Account is the login status, as answered by the provider.
 type Account struct {
 	LoggedIn bool   `json:"logged_in"`
 	UserID   int64  `json:"user_id,omitempty"`
 	Nickname string `json:"nickname,omitempty"`
+	// Error records a check that could not be completed. LoggedIn stays what it
+	// was when the session was known to exist, so a transient network failure
+	// does not silently read as "signed out"; the message says what happened.
+	Error string `json:"error,omitempty"`
 }
 
 // wire types mirror the server's JSON. Only the fields used are declared; the

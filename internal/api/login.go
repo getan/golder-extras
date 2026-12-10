@@ -49,7 +49,11 @@ func (c *Client) QRLogin(ctx context.Context, out io.Writer, render func(string)
 			return fmt.Errorf("qr login: the code expired before it was confirmed")
 		case <-ticker.C:
 		}
-		code, body, err := qr.CheckQR()
+		// The library returns the JSON `code` field, which is the same value the
+		// state machine below decides on. It is not a second opinion: keeping it
+		// around only invited the old bug, where a 803 success was later rejected
+		// by an extra "must be 200" gate.
+		_, body, err := qr.CheckQR()
 		if err != nil {
 			return fmt.Errorf("qr login: check: %w", err)
 		}
@@ -82,13 +86,20 @@ func (c *Client) QRLogin(ctx context.Context, out io.Writer, render func(string)
 			}
 			return fmt.Errorf("qr login: unexpected status %d: %s", st.Code, msg)
 		}
-		if code != 200 {
-			return fmt.Errorf("qr login: check returned %v", code)
-		}
-		// A 803 with no cookie is not a usable login: the library writes the
-		// session cookies into the global jar, and that jar is the actual proof.
+		// 803 IS the success code, so a second "code must be 200" gate here
+		// contradicts the state machine above and rejected every successful
+		// scan. The provider is not consistent about this either: GetKey answers
+		// 200, CheckQR answers 200/800/801/802/803 in the same `code` field, and
+		// some endpoints use 200 for "success" as well. The status machine is
+		// therefore the only authority on what happened; `code` is not
+		// re-interpreted afterwards.
+		//
+		// What actually proves a usable login is the session cookie: the library
+		// writes it into the global jar from the response's Set-Cookie. A 803
+		// with no cookie would mean the scan was accepted but no session was
+		// issued, which is a failure worth reporting precisely.
 		if !c.HasCookies() {
-			return fmt.Errorf("qr login: the scan was accepted but no session cookie was issued")
+			return fmt.Errorf("qr login: the scan was accepted (803) but no session cookie was issued; try again, or use `login -cookie`")
 		}
 		if err := c.Save(); err != nil {
 			return fmt.Errorf("save login: %w", err)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -146,9 +147,50 @@ func (c *Client) Song(id int64) (Song, error) {
 	return song, nil
 }
 
-// Account reads the current login. It is a cookie check, not a network call:
-// the upstream library has no status endpoint that works without a valid
-// session, and pretending otherwise would turn "logged out" into a timeout.
+// Account reports the current login by asking the provider who is signed in.
+//
+// It used to infer the answer from "the cookie jar is non-empty", which is true
+// even for an expired or revoked session — the same class of mistake as treating
+// a success status code as a failure: a local proxy for a remote fact. The
+// account endpoint answers {"account":null,"profile":null} when signed out and
+// returns both objects when signed in, so it is the fact itself.
+//
+// A network failure is reported as "not logged in" with an error attached,
+// rather than as a login: guessing "probably fine" would be the same mistake in
+// the other direction.
 func (c *Client) Account() Account {
-	return Account{LoggedIn: c.HasCookies()}
+	if !c.HasCookies() {
+		return Account{}
+	}
+	svc := &service.UserAccountService{}
+	code, body := svc.AccountInfo()
+	if code != 200 {
+		return Account{LoggedIn: true, Error: fmt.Sprintf("account check returned %v", code)}
+	}
+	var w struct {
+		Account *struct {
+			ID int64 `json:"id"`
+		} `json:"account"`
+		Profile *struct {
+			UserID   int64  `json:"userId"`
+			Nickname string `json:"nickname"`
+		} `json:"profile"`
+	}
+	if err := json.Unmarshal(body, &w); err != nil {
+		return Account{LoggedIn: true, Error: "account check: " + err.Error()}
+	}
+	if w.Account == nil && w.Profile == nil {
+		return Account{}
+	}
+	out := Account{LoggedIn: true}
+	if w.Account != nil {
+		out.UserID = w.Account.ID
+	}
+	if w.Profile != nil {
+		if out.UserID == 0 {
+			out.UserID = w.Profile.UserID
+		}
+		out.Nickname = w.Profile.Nickname
+	}
+	return out
 }

@@ -21,7 +21,9 @@ type Token struct {
 // of pushing the prompt off screen.
 func renderToken(t qrlogin.Token) Token {
 	tok := Token{URL: t.URL(), Expires: t.Expires().Format("15:04:05")}
-	if ascii, err := qrtext.Render(t.URL(), qr.Q); err == nil {
+	// Level L keeps the code narrow; a terminal is not a damaged printout, so the
+	// extra redundancy of Q/M buys nothing here and costs columns.
+	if ascii, err := qrtext.Render(t.URL(), qr.L); err == nil {
 		tok.ASCII = ascii
 	}
 	return tok
