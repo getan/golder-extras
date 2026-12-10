@@ -96,7 +96,10 @@ jobs:
               name="golder-${PROGRAM}_${VERSION}_${os}_${arch}"
               mkdir -p "$out/$name"
               cp "$out/$bin" "$out/$name/"
-              cp LICENSE README.md "$readme" "$out/$name/"
+              cp LICENSE README.md "$out/$name/"
+              # The program README gets its own name: copying it as README.md
+              # collides with the repository README already in the archive.
+              cp "$readme" "$out/$name/README-$PROGRAM.md"
               tar -C "$out/$name" -czf "$out/$name.tar.gz" .
               rm -rf "$out/$name" "$out/$bin"
             done
