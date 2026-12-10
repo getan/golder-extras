@@ -1,10 +1,13 @@
 # Release one program per tag prefix, each with its own version.
 #
-#   telegram-v0.3.0   -> golder-telegram 0.3.0
-#   netease-v0.1.0    -> golder-netease  0.1.0
+#   telegram-v0.2.1   -> golder-telegram 0.2.1
+#   netease-v0.2.1    -> golder-netease  0.2.1
+#
+# The version continues from the last joint release (0.2.0) instead of restarting
+# at 0.1.0: a program's version must never move backwards.
 #
 # GoReleaser's OSS build parses the whole tag as a semantic version and rejects
-# `telegram-v0.3.0` ("invalid semantic version"); the options that would strip a
+# `telegram-v0.2.1` ("invalid semantic version"); the options that would strip a
 # prefix are Pro-only. So this workflow strips the prefix itself and passes the
 # bare version through GORELEASER_CURRENT_TAG, which the tool accepts as the
 # version to publish. Each program also has its own config, so a Telegram tag can

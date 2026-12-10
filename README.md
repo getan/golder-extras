@@ -68,8 +68,12 @@ do not have to move together.
 
 | Program | Tag prefix | Example | Archive |
 |---|---|---|---|
-| `golder-telegram` | `telegram-v*` | `telegram-v0.3.0` | `golder-telegram_0.3.0_<os>_<arch>.tar.gz` |
-| `golder-netease` | `netease-v*` | `netease-v0.1.0` | `golder-netease_0.1.0_<os>_<arch>.tar.gz` |
+| `golder-telegram` | `telegram-v*` | `telegram-v0.2.1` | `golder-telegram_0.2.1_<os>_<arch>.tar.gz` |
+| `golder-netease` | `netease-v*` | `netease-v0.2.1` | `golder-netease_0.2.1_<os>_<arch>.tar.gz` |
+
+Both programs continue from **0.2.0**, the last joint release, which is why
+their first independent versions are `0.2.1` rather than a new `0.1.0`: their
+numbers must not move backwards.
 
 Archives cover `darwin` and `linux` on `amd64` and `arm64`. Every program is
 pure Go (`CGO_ENABLED=0`), so the archive you download is the same code that
@@ -77,7 +81,7 @@ runs on the build machine.
 
 ```sh
 # pick the archive for this machine
-tar -xzf golder-telegram_0.3.0_darwin_arm64.tar.gz
+tar -xzf golder-telegram_0.2.1_darwin_arm64.tar.gz
 install -m 0755 golder-telegram ~/.local/bin/
 golder-telegram --version
 ```

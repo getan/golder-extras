@@ -3,8 +3,12 @@
 # Each program has its own config and its own tag, so their versions move
 # independently:
 #
-#   telegram-v0.3.0   builds only golder-telegram, version 0.3.0
-#   netease-v0.1.0    builds only golder-netease,  version 0.1.0
+#   telegram-v0.2.1   builds only golder-telegram, version 0.2.1
+#   netease-v0.2.1    builds only golder-netease,  version 0.2.1
+#
+# Both continue from 0.2.0, the last release that shipped them together, so the
+# first independent versions are 0.2.1: a program's version must never move
+# backwards.
 #
 # GoReleaser's OSS build parses the whole tag as a semantic version, so a
 # prefixed tag is rejected ("invalid semantic version") and the prefix-stripping
