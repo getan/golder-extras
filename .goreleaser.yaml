@@ -1,0 +1,67 @@
+# Release configuration for golder-extras.
+#
+# Tags are prefixed by program (see .github/workflows/release.yml). The prefix
+# selects which build runs: `telegram-v0.2.0` builds only golder-telegram, so a
+# NetEase release never republishes a Telegram binary that did not change.
+#
+# Every program is pure Go: no cgo, no platform-specific build tags, so all of
+# these targets cross-compile from one Linux runner.
+version: 2
+
+project_name: golder-extras
+
+# No `go mod tidy` hook on purpose: a release builds the committed tree. Rewriting
+# go.mod during a release would publish a binary whose dependencies were resolved
+# at build time rather than pinned in the tag, and CI already checks that the
+# module is tidy.
+
+builds:
+  - id: golder-telegram
+    binary: golder-telegram
+    main: ./telegram/cmd/golder-telegram
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X github.com/getan/golder-extras/telegram/internal/tgcli.Version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: golder-telegram
+    ids: [golder-telegram]
+    formats: [tar.gz]
+    name_template: >-
+      golder-telegram_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - LICENSE
+      - README.md
+      - telegram/README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+
+# Only the program named by the tag is built. A `telegram-v*` tag therefore can
+# never publish a half-built NetEase binary, and vice versa.
+release:
+  draft: false
+  prerelease: auto
+  header: |
+    ## Install
+
+    ```sh
+    tar -xzf golder-telegram_*.tar.gz
+    install -m 0755 golder-telegram ~/.local/bin/
+    ```
+
+    The binary needs `GOLDER_TELEGRAM_API_ID` and `GOLDER_TELEGRAM_API_HASH`
+    from <https://my.telegram.org>; they identify the application, not your
+    account. See the README for the login and daemon commands.

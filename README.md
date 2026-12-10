@@ -14,9 +14,10 @@ never fight over state or start duplicate sessions.
 | `golder-telegram` | Telegram client with a terminal UI | MCP stdio bridge to the running instance |
 | `golder-netease` | NetEase Cloud Music player with a terminal UI | MCP stdio bridge to the running instance |
 
-`golder-telegram` is implemented. `golder-netease` is **not started**: the
-directory holds only a README, and [docs/research.md](docs/research.md) lists the
-three things that must be verified before any of it is written.
+`golder-telegram` is implemented and released. `golder-netease` is **not
+started**: the directory holds only a README, and [docs/research.md](docs/research.md)
+records what was verified (API signing and QR login work) and what was not
+(`mpv` playback, which is not installed on the machine used for verification).
 
 ## Why not part of Golder
 
@@ -56,10 +57,105 @@ The terminal UI is a client of the same daemon. Closing the UI does not stop
 playback or drop the Telegram session; the daemon keeps running until you stop
 it. Starting the program again attaches to the running instance.
 
-## Install into Golder
+## Install
 
-Build or download a program, then add it to `$GOLDER_HOME/config.toml` and
-approve the source:
+### Download a release
+
+Each program is released under its own tag prefix, so a NetEase release never
+republishes a Telegram binary that did not change:
+
+| Program | Tag prefix | Archive |
+|---|---|---|
+| `golder-telegram` | `telegram-v*` | `golder-telegram_<version>_<os>_<arch>.tar.gz` |
+| `golder-netease` | `netease-v*` | not released yet |
+
+Archives cover `darwin` and `linux` on `amd64` and `arm64`. Every program is
+pure Go (`CGO_ENABLED=0`), so the archive you download is the same code that
+runs on the build machine.
+
+```sh
+# pick the archive for this machine
+tar -xzf golder-telegram_*_darwin_arm64.tar.gz
+install -m 0755 golder-telegram ~/.local/bin/
+golder-telegram --version
+```
+
+### Build from source
+
+```sh
+git clone https://github.com/getan/golder-extras
+cd golder-extras
+go build -o ~/.local/bin/golder-telegram ./telegram/cmd/golder-telegram
+```
+
+### First run
+
+`golder-telegram` needs a Telegram *application* id and hash. They identify the
+client application, not your account: anyone can register one, and it is what
+Telegram attributes the API traffic to. The account credential is the session
+file the login creates, which never leaves your machine.
+
+1. Register an application at <https://my.telegram.org> (API development tools).
+2. Export the two values:
+
+   ```sh
+   export GOLDER_TELEGRAM_API_ID=1234567
+   export GOLDER_TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef
+   ```
+
+   Put them in your shell profile, or in the systemd/launchd unit that starts
+   the daemon. They are read on every start; nothing is baked into the binary,
+   so a released archive contains no credentials.
+
+3. Log in by scanning a QR code:
+
+   ```sh
+   golder-telegram login
+   ```
+
+   Scan the printed code from an already signed-in Telegram: Settings → Devices
+   → Link Desktop Device. If the account has 2FA, the password prompt appears
+   after the scan and is read without echo.
+
+4. Start the daemon and attach the terminal UI:
+
+   ```sh
+   golder-telegram up      # starts the daemon in the background, then the UI
+   ```
+
+   `up` is a convenience: `golder-telegram daemon` runs the same thing in the
+   foreground (useful under a service manager), and `golder-telegram ui`
+   attaches to a daemon that is already running.
+
+5. Stop it with `golder-telegram stop`.
+
+`login` refuses to run while the daemon is up: two clients writing one session
+file corrupt it. Stop the daemon, log in, start it again.
+
+### Terminal commands
+
+```
+/chats                       list the newest chats
+/read <chat-id> [limit]      read messages, oldest first
+/send <chat-id> <text>       send one message
+/search <query>              search every chat
+/find <chat-id> <query>      search one chat
+/markread <chat-id> [msg-id] mark a chat read
+/open <chat-id> <msg-id>     download a photo, voice note, audio or file
+/play <chat-id> <msg-id>     play a voice note or audio file
+/pending                     list sends waiting for your approval
+/approve <id> | /deny <id>   approve or refuse a pending send
+/status  /quit
+```
+
+Photos render inline on Kitty, Ghostty and iTerm2; other terminals get the
+cached path. Voice notes and audio go to `mpv`, falling back to macOS
+`afplay`. Video is deliberately not played: it is downloaded as a file.
+
+### Install into Golder (MCP)
+
+The MCP adapter is a thin stdio bridge to the running daemon. Add it to
+`$GOLDER_HOME/config.toml` and approve the source:
 
 ```toml
 [mcp.servers.telegram]
@@ -67,7 +163,14 @@ enabled = false
 transport = "stdio"
 command = "/absolute/path/golder-telegram"
 args = ["mcp"]
-allowed_tools = ["telegram_status", "telegram_list_chats", "telegram_read", "telegram_send"]
+allowed_tools = [
+  "telegram_status",
+  "telegram_list_chats",
+  "telegram_read",
+  "telegram_search",
+  "telegram_mark_read",
+  "telegram_send",
+]
 call_timeout = "60s"
 network = false
 state_dir = true
@@ -78,9 +181,47 @@ golder mcp inspect telegram
 golder mcp enable telegram --yes
 ```
 
-`network = false` is deliberate: the MCP adapter only reaches the local daemon
-socket. The daemon, started by you, is what uses the network. Do not add
-credentials to this table; logging in happens in the terminal UI.
+`golder-telegram print-config` prints the same table with the binary's path
+already filled in.
+
+`network = false` is deliberate: the adapter only reaches the local daemon
+socket. The daemon, started by you, is what uses the network. Do not put
+credentials in this table; logging in happens in the terminal.
+
+### What the agent can do
+
+| Tool | Effect |
+|---|---|
+| `telegram_status` | daemon state and the signed-in account |
+| `telegram_list_chats` | newest chats, unread counts, previews |
+| `telegram_read` | newest messages of one chat |
+| `telegram_search` | search one chat or every chat |
+| `telegram_mark_read` | clear a chat's unread badge |
+| `telegram_send` | send text, after a person approves it |
+
+Message and chat content is returned as untrusted data. `telegram_send` is
+gated: the first call transmits nothing and returns a ticket, the person
+approves it in the terminal (`/pending`, `/approve`), and a second call with
+that ticket sends the approved text. Tickets expire after two minutes and work
+once.
+
+### State and privacy
+
+Everything lives in `~/.local/state/golder-telegram/` (override with
+`GOLDER_TELEGRAM_HOME` or `--state`), mode `0700`:
+
+| File | Contents |
+|---|---|
+| `session.json` | the account credential; never commit it |
+| `daemon.sock` | local IPC socket, mode `0600` |
+| `daemon.token` | random IPC token, mode `0600` |
+| `daemon.pid` | background daemon pid |
+| `daemon.log` | daemon log; no message contents |
+| `media/` | downloaded attachments, owner-only |
+
+There is no push subscription: the daemon reads Telegram on demand when a tool
+or command asks, so the unread counts you see are from the moment of the call.
+Running it does not make it a always-on client.
 
 ## Layout
 

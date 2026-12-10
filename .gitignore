@@ -1,4 +1,12 @@
 .build/
 dist/
+
+# Downloaded media and session material must never be committed. The program
+# keeps these under ~/.local/state by default; these patterns catch a checkout
+# that was told to keep state locally.
 *.local
 *.test
+session.json
+daemon.token
+daemon.pid
+*.sock

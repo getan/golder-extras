@@ -1,0 +1,41 @@
+# Release one program per tag, using a prefix to say which one:
+#
+#   telegram-v0.2.0   builds golder-telegram
+#   netease-v0.1.0    builds golder-netease
+#
+# A bare v0.2.0 is rejected on purpose. With two programs in one module, a
+# repository-wide tag would either rebuild both (and republish a program that did
+# not change) or silently pick one; the prefix makes the target explicit in the
+# tag itself, which is also what makes `git tag -l 'telegram-*'` meaningful.
+name: release
+
+on:
+  push:
+    tags:
+      - "telegram-v*"
+      - "netease-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: goreleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
