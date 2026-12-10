@@ -1,11 +1,21 @@
 # Release configuration for golder-extras.
 #
-# Tags are prefixed by program (see .github/workflows/release.yml). The prefix
-# selects which build runs: `telegram-v0.2.0` builds only golder-telegram, so a
-# NetEase release never republishes a Telegram binary that did not change.
+# Tag scheme, and why it is shaped this way
+# -----------------------------------------
+# GoReleaser's OSS build parses the tag as a semantic version: `telegram-v0.1.0`
+# is rejected with "invalid semantic version", and the `release.tag` /
+# `tag_prefix` options that would strip a prefix are Pro-only. So the tag must
+# BE a version, and the program is selected by the workflow instead
+# (.github/workflows/release.yml runs one job per program, each on its own tag
+# pattern and each with its own --config).
+#
+# A release therefore reads `v0.1.0` and its title is `golder-telegram v0.1.0`.
+# That is a real limitation of the OSS tool, not a preference; it is written down
+# here so the next person does not try the prefix again.
 #
 # Every program is pure Go: no cgo, no platform-specific build tags, so all of
 # these targets cross-compile from one Linux runner.
+
 version: 2
 
 project_name: golder-extras
@@ -54,6 +64,9 @@ changelog:
 release:
   draft: false
   prerelease: auto
+  # The release title carries the program name, since the tag cannot: both
+  # programs use plain versions and differ only by which workflow job ran.
+  name_template: "golder-telegram {{ .Version }}"
   header: |
     ## Install
 

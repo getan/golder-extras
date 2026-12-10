@@ -1,19 +1,20 @@
-# Release one program per tag, using a prefix to say which one:
+# Release golder-telegram on a plain version tag.
 #
-#   telegram-v0.2.0   builds golder-telegram
-#   netease-v0.1.0    builds golder-netease
+# GoReleaser's OSS build parses the tag as a semantic version, so a prefixed tag
+# (`telegram-v0.1.0`) is rejected outright, and the `tag_prefix` / `release.tag`
+# options that would strip the prefix are Pro-only. The tag therefore IS the
+# version; the program is selected here, and the release title carries the name
+# (`golder-telegram v0.1.0`) so a reader can tell which program it belongs to.
 #
-# A bare v0.2.0 is rejected on purpose. With two programs in one module, a
-# repository-wide tag would either rebuild both (and republish a program that did
-# not change) or silently pick one; the prefix makes the target explicit in the
-# tag itself, which is also what makes `git tag -l 'telegram-*'` meaningful.
+# When NetEase starts publishing, this decision gets revisited: two programs with
+# independent versions in one module is the exact case the OSS tool does not
+# model. The options then are a separate repository per program, or Pro.
 name: release
 
 on:
   push:
     tags:
-      - "telegram-v*"
-      - "netease-v*"
+      - "v*"
 
 permissions:
   contents: write
