@@ -36,11 +36,37 @@ its JSON IPC socket rather than a Go audio backend: seeking, queues and codec
 support are already solved there, and it can be replaced without touching the
 API layer.
 
-## Things to verify before relying on either
+## Verification status
 
-- `gotd/td` login flow on a clean machine (phone + code + optional 2FA), and how
-  it stores the session.
-- `go-musicfox/netease-music` request signing against the current server, and
-  whether QR login is exposed.
-- `mpv` availability on macOS and Linux, and its JSON IPC behavior when the
-  player is paused or the track ends.
+Checked 2026-12-10 on macOS/arm64 (Go 1.27). "Verified" below means a real
+request or a real binary was exercised, not that the documentation was read.
+
+| Item | Result | Evidence |
+|---|---|---|
+| `go-musicfox/netease-music` request signing | **works** | `SearchService{S:"周杰伦",Limit:"3"}.Search()` against the live server returned `code=200` with real song data (5118 bytes). The weapi signature the library builds is still accepted. |
+| QR login exposure | **works** | `LoginQRService.GetKey()` returned `code=200`, a `unikey`, and a `music.163.com/login?codekey=…&chainId=…` URL; `CheckQR()` returned `{"code":801,"message":"等待扫码"}` — the expected waiting-for-scan state. Both halves of the flow exist and the params the current server wants (`noCheckToken`, `chainId`) are already built in. |
+| `mpv` on this machine | **not installed** | `command -v mpv` finds nothing. `ffmpeg` is present via Homebrew, and macOS ships `/usr/bin/afplay`. Playback must not assume `mpv` exists. |
+| `mpv` JSON IPC on pause/track end | **unverified** | Requires an installed `mpv`; there is none to exercise. Do not design against the IPC protocol's exact events until a player is available. |
+| `gotd/td` session storage | **works** | The Telegram program stores and reloads `session.json` across daemon restarts; login itself (phone/QR on a clean account) has not been exercised end to end here. |
+
+### What this changes for the NetEase program
+
+- The API layer is viable as designed: signing and QR login both work against
+  the current server, so `netease/` can be written against v1.7.0 rather than
+  re-researching the library.
+- Backend choice cannot be "mpv" alone. The player is the one unverified piece:
+  - prefer `mpv` when it is on `PATH` (JSON IPC, seeking, queue);
+  - fall back to the platform player (`afplay` on macOS) for plain playback,
+    which loses seek/queue but plays;
+  - treat "no player found" as a clear error, not a silent no-op.
+- Track-end and pause must be observed through a mechanism that exists in both
+  paths: polling player state (or the IPC idle event when `mpv` is present), not
+  assuming a JSON event that only one backend emits.
+
+### Still open
+
+- `mpv` JSON IPC behavior when paused and at track end (needs `mpv` installed).
+- Whether `go-musicfox` v1.7.0 is the right pin: it drags in
+  `cnsilvan/UnblockNeteaseMusic` and a chain of indirect dependencies, which is
+  heavier than a player needs. Worth checking a narrower API surface before
+  writing `netease/`.
