@@ -14,10 +14,10 @@ never fight over state or start duplicate sessions.
 | `golder-telegram` | Telegram client with a terminal UI | MCP stdio bridge to the running instance |
 | `golder-netease` | NetEase Cloud Music player with a terminal UI | MCP stdio bridge to the running instance |
 
-`golder-telegram` is implemented and released. `golder-netease` is **not
-started**: the directory holds only a README, and [docs/research.md](docs/research.md)
-records what was verified (API signing and QR login work) and what was not
-(`mpv` playback, which is not installed on the machine used for verification).
+Both programs are implemented. `golder-telegram` covers text, photos, voice
+notes, audio and files; `golder-netease` covers search, playlists, playback and
+queue control. They share the daemon plumbing described in
+[docs/architecture.md](docs/architecture.md) and nothing else.
 
 ## Why not part of Golder
 
@@ -227,21 +227,22 @@ Running it does not make it a always-on client.
 ```text
 telegram/   Telegram daemon, terminal UI and MCP adapter
 netease/    NetEase Cloud Music daemon, terminal UI and MCP adapter
-docs/       research notes and the adapter contract
+internal/   packages both programs share
+docs/       architecture, research notes and the adapter contract
 ```
 
-Each program carries its own local-RPC envelope today. There is no shared
-`internal/` package: the envelope is a line-delimited JSON request/response over
-a Unix socket, and `telegram/internal/tgcli/ipc.go` is the only implementation.
-When NetEase work begins and a second copy exists, the two should be extracted
-into a shared package then — shaped by two real call sites instead of guessed at
-now. They share no provider logic either way: mixing a messaging session and a
-music session would only couple their release cycles.
+`internal/daemon` holds the parts that must not diverge: the private state
+directory, the authenticated local socket, process lifecycle, and the
+confirmation gate for outbound writes. `internal/mcpsrv` holds the MCP ceremony
+(tool annotations, text plus structured results). Provider logic stays in each
+program — see [docs/architecture.md](docs/architecture.md) for what is shared
+and, just as importantly, what is deliberately not.
 
 ## Status
 
-`golder-telegram` is implemented here. `golder-netease` is research only. See
-[docs/research.md](docs/research.md) for the library choices and
+Both programs are implemented. See [docs/architecture.md](docs/architecture.md)
+for the shared structure, [docs/research.md](docs/research.md) for the library
+choices and what was verified against the live services, and
 [docs/contract.md](docs/contract.md) for the adapter contract.
 
 ## License

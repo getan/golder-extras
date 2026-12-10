@@ -1,0 +1,98 @@
+package necli
+
+import (
+	"sync"
+
+	"github.com/getan/golder-extras/internal/player"
+)
+
+// Queue is the play order. It is the one piece of state a real player needs
+// beyond the current track: "next" has nothing to mean without it.
+//
+// It holds the resolved stream URL for each entry, because resolving a URL is a
+// network call and "next" must be instant. The tradeoff is that a URL can
+// expire; a failed load is answered by resolving that track again, not by
+// keeping stale URLs alive longer.
+type Queue struct {
+	mu      sync.Mutex
+	tracks  []player.Track
+	pos     int // index of the current track, -1 when nothing is loaded
+	current int64
+}
+
+// NewQueue returns an empty queue.
+func NewQueue() *Queue { return &Queue{pos: -1} }
+
+// Replace resets the queue to tracks and puts the cursor before the first.
+func (q *Queue) Replace(tracks []player.Track) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.tracks = append([]player.Track(nil), tracks...)
+	q.pos = -1
+	q.current = 0
+}
+
+// Len returns the number of entries.
+func (q *Queue) Len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.tracks)
+}
+
+// SetCurrent records that id is playing without moving the cursor.
+func (q *Queue) SetCurrent(id int64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.current = id
+}
+
+// Next advances and returns the next track, or nil at the end.
+func (q *Queue) Next() *player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.tracks) == 0 {
+		return nil
+	}
+	if q.pos+1 >= len(q.tracks) {
+		return nil
+	}
+	q.pos++
+	t := q.tracks[q.pos]
+	q.current = t.ID
+	return &t
+}
+
+// Prev steps back and returns the previous track, or the first one when the
+// cursor is already at the start (a music app restarts rather than doing
+// nothing, which is what a person expects from a back button).
+func (q *Queue) Prev() *player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.tracks) == 0 {
+		return nil
+	}
+	if q.pos > 0 {
+		q.pos--
+	} else {
+		q.pos = 0
+	}
+	t := q.tracks[q.pos]
+	q.current = t.ID
+	return &t
+}
+
+// Snapshot returns the queue contents, for the UI and the MCP tool.
+func (q *Queue) Snapshot() []player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make([]player.Track, len(q.tracks))
+	copy(out, q.tracks)
+	return out
+}
+
+// Position reports where the cursor is and which track is current.
+func (q *Queue) Position() (index int, current int64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.pos, q.current
+}

@@ -205,18 +205,6 @@ func decodeParams(req Request, v any) error {
 	return json.Unmarshal(req.Params, v)
 }
 
-// CallOnce dials the daemon, performs one call, and closes. Clients use this
-// instead of holding a long-lived connection, so a restarted daemon is picked
-// up on the next call.
-func CallOnce(ctx context.Context, state State, method string, params, out any) error {
-	c, err := Dial(state)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	return c.Call(ctx, method, params, out)
-}
-
 // openLog opens the daemon log 0600, appending.
 func openLog(state State) (io.WriteCloser, error) {
 	return os.OpenFile(state.Log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)

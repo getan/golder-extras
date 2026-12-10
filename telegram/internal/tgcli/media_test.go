@@ -28,17 +28,6 @@ func TestSafeNameStaysInCache(t *testing.T) {
 	}
 }
 
-func TestTokenEqual(t *testing.T) {
-	if !tokenEqual("abc", "abc") {
-		t.Fatal("equal tokens rejected")
-	}
-	for _, pair := range [][2]string{{"abc", "abd"}, {"abc", ""}, {"", ""}, {"abcd", "abc"}} {
-		if tokenEqual(pair[0], pair[1]) {
-			t.Fatalf("tokenEqual(%q,%q) accepted", pair[0], pair[1])
-		}
-	}
-}
-
 func TestHumanSize(t *testing.T) {
 	if got := humanSize(512); got != "512 B" {
 		t.Errorf("got %q", got)

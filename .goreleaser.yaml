@@ -1,40 +1,42 @@
 # Release configuration for golder-extras.
 #
-# Tag scheme, and why it is shaped this way
-# -----------------------------------------
-# GoReleaser's OSS build parses the tag as a semantic version: `telegram-v0.1.0`
-# is rejected with "invalid semantic version", and the `release.tag` /
-# `tag_prefix` options that would strip a prefix are Pro-only. So the tag must
-# BE a version, and the program is selected by the workflow instead
-# (.github/workflows/release.yml runs one job per program, each on its own tag
-# pattern and each with its own --config).
+# Two programs ship from this module, and one tag releases both.
 #
-# A release therefore reads `v0.1.0` and its title is `golder-telegram v0.1.0`.
-# That is a real limitation of the OSS tool, not a preference; it is written down
-# here so the next person does not try the prefix again.
+# The tag is a bare semantic version (`v0.2.0`) because the OSS build parses the
+# whole tag as one: a prefix such as `telegram-v0.2.0` is rejected with "invalid
+# semantic version", and the `release.tag` / `tag_prefix` options that would
+# strip a prefix are Pro-only. A release therefore contains both archives and
+# names them in the title.
+#
+# This is a real limitation of the tool, not a preference. If the programs need
+# independent versions later, the options are one repository per program or a Pro
+# license — not another attempt at a prefix.
 #
 # Every program is pure Go: no cgo, no platform-specific build tags, so all of
 # these targets cross-compile from one Linux runner.
-
 version: 2
 
 project_name: golder-extras
-
-# No `go mod tidy` hook on purpose: a release builds the committed tree. Rewriting
-# go.mod during a release would publish a binary whose dependencies were resolved
-# at build time rather than pinned in the tag, and CI already checks that the
-# module is tidy.
 
 builds:
   - id: golder-telegram
     binary: golder-telegram
     main: ./telegram/cmd/golder-telegram
-    env:
-      - CGO_ENABLED=0
+    env: [CGO_ENABLED=0]
     goos: [darwin, linux]
     goarch: [amd64, arm64]
     ldflags:
       - -s -w -X github.com/getan/golder-extras/telegram/internal/tgcli.Version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  - id: golder-netease
+    binary: golder-netease
+    main: ./netease/cmd/golder-netease
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X github.com/getan/golder-extras/internal/necli.Version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
@@ -43,10 +45,14 @@ archives:
     formats: [tar.gz]
     name_template: >-
       golder-telegram_{{ .Version }}_{{ .Os }}_{{ .Arch }}
-    files:
-      - LICENSE
-      - README.md
-      - telegram/README.md
+    files: [LICENSE, README.md, telegram/README.md]
+
+  - id: golder-netease
+    ids: [golder-netease]
+    formats: [tar.gz]
+    name_template: >-
+      golder-netease_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files: [LICENSE, README.md, netease/README.md]
 
 checksum:
   name_template: checksums.txt
@@ -59,22 +65,17 @@ changelog:
       - "^test:"
       - "^ci:"
 
-# Only the program named by the tag is built. A `telegram-v*` tag therefore can
-# never publish a half-built NetEase binary, and vice versa.
 release:
   draft: false
   prerelease: auto
-  # The release title carries the program name, since the tag cannot: both
-  # programs use plain versions and differ only by which workflow job ran.
-  name_template: "golder-telegram {{ .Version }}"
+  # The title names the repository, since both programs ship here.
+  name_template: "golder-extras {{ .Version }}"
   header: |
     ## Install
 
-    ```sh
-    tar -xzf golder-telegram_*.tar.gz
-    install -m 0755 golder-telegram ~/.local/bin/
-    ```
+    Download the archive for your OS and architecture (`darwin`/`linux` ×
+    `amd64`/`arm64`), extract it, and put the binary on `PATH`.
 
-    The binary needs `GOLDER_TELEGRAM_API_ID` and `GOLDER_TELEGRAM_API_HASH`
-    from <https://my.telegram.org>; they identify the application, not your
-    account. See the README for the login and daemon commands.
+    Both programs are in this release. `golder-telegram` needs a free API
+    application from <https://my.telegram.org>; `golder-netease` signs in with a
+    QR code. See each README for the first run.

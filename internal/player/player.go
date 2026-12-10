@@ -1,0 +1,126 @@
+// Package player plays one NetEase track at a time.
+//
+// There are two backends, chosen once at startup:
+//
+//   - mpv, spoken to over its JSON IPC socket. It gives pause, seek, next and
+//     end-of-track events, which is everything a real player needs.
+//   - the platform player (afplay on macOS). It can only start a file and be
+//     killed, so pause is implemented as stop and seek is unsupported.
+//
+// The interface is the same for both; a caller asks about capabilities rather
+// than type-switching. mpv is the preferred backend but the program works
+// without it, which matters because it is not installed by default anywhere.
+package player
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"sync"
+)
+
+// State is what the UI shows.
+type State string
+
+const (
+	StateIdle    State = "idle"
+	StatePlaying State = "playing"
+	StatePaused  State = "paused"
+	StateStopped State = "stopped"
+)
+
+// Track is the queue entry a player needs: a URL and a label.
+type Track struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Artist string `json:"artist,omitempty"`
+	URL    string `json:"url"`
+}
+
+// Caps reports what a backend can do, so the UI can disable what it cannot and
+// the MCP tools can say "not supported by this backend" instead of pretending.
+type Caps struct {
+	Pause bool `json:"pause"`
+	Seek  bool `json:"seek"`
+	Next  bool `json:"next"`
+}
+
+// Player is the backend-independent surface.
+type Player interface {
+	// Play starts a track, replacing whatever was playing.
+	Play(ctx context.Context, t Track) error
+	Pause(ctx context.Context) error
+	Resume(ctx context.Context) error
+	Stop(ctx context.Context) error
+	Seek(ctx context.Context, seconds float64) error
+	SetVolume(ctx context.Context, percent int) error
+	// Snapshot reports the current track and state.
+	Snapshot() (Track, State, float64, int)
+	Caps() Caps
+	Close() error
+}
+
+// New picks a backend. It never fails for "no player": that is a state the
+// caller reports, not an error a startup path should crash on.
+func New(ctx context.Context, socketHint string) (Player, error) {
+	if path, err := exec.LookPath("mpv"); err == nil {
+		p, err := newMPV(ctx, path, socketHint)
+		if err == nil {
+			return p, nil
+		}
+		// mpv exists but its IPC did not come up: fall back rather than fail.
+	}
+	if path, err := exec.LookPath("afplay"); err == nil {
+		return newPlatform(path), nil
+	}
+	return nil, fmt.Errorf("no audio player found: install mpv (recommended) or use a system with afplay")
+}
+
+// shared is the state both backends keep so Snapshot has one implementation.
+type shared struct {
+	mu     sync.Mutex
+	track  Track
+	state  State
+	volume int
+}
+
+func newShared() *shared { return &shared{state: StateIdle, volume: 80} }
+
+func (s *shared) set(t Track, st State) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.track, s.state = t, st
+}
+
+func (s *shared) setState(st State) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state = st
+}
+
+// Snapshot satisfies Player for both backends. It is exported because the
+// interface method is; embedding shared promotes it to each backend.
+func (s *shared) Snapshot() (Track, State, float64, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.track, s.state, 0, s.volume
+}
+
+// ErrUnsupported is returned by a backend that cannot do an operation. The
+// message names the missing capability so the caller can explain it.
+func ErrUnsupported(op string) error {
+	return fmt.Errorf("%s is not supported by this player backend", op)
+}
+
+var errNoTrack = errors.New("no track is loaded")
+
+// Which is a small helper the daemon uses to name the active backend.
+func Which(p Player) string {
+	switch p.(type) {
+	case interface{ backendName() string }:
+		return p.(interface{ backendName() string }).backendName()
+	default:
+		return "unknown"
+	}
+}

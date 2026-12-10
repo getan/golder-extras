@@ -1,197 +1,31 @@
 package tgcli
 
 import (
-	"bufio"
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net"
-	"os"
-	"time"
+
+	"github.com/getan/golder-extras/internal/daemon"
 )
 
-// Request and Response are the whole wire protocol between the daemon and its
-// clients (the terminal UI and the MCP adapter). It is line-delimited JSON over
-// a Unix socket in the private state directory; the token is the only
-// credential and never appears in argv or a log.
-type Request struct {
-	Token  string          `json:"token"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params,omitempty"`
-}
+// Request, Response and Client are the shared local-RPC envelope. Telegram has
+// no reason to carry a second copy of it: the socket rules, the token and the
+// framing are identical for both programs.
+type Request = daemon.Request
 
-type Response struct {
-	OK     bool            `json:"ok"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  string          `json:"error,omitempty"`
-}
+// Response is the shared response shape.
+type Response = daemon.Response
 
-// maxRequestBytes bounds one frame: a send carries a message, nothing more.
-const maxRequestBytes = 1 << 20
+// Client is one authenticated daemon connection.
+type Client = daemon.Client
 
-func newToken() (string, error) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b[:]), nil
-}
+// Dial connects to the running daemon.
+func Dial(state State) (*Client, error) { return daemon.Dial(state.State) }
 
-// ensureToken returns the daemon token, creating it 0600 on first use. The
-// client reads the same file, so only an account that can read this private
-// directory can talk to the daemon.
-func ensureToken(state State) (string, error) {
-	if b, err := os.ReadFile(state.Token); err == nil && len(b) > 0 {
-		return string(b), nil
-	}
-	token, err := newToken()
-	if err != nil {
-		return "", err
-	}
-	f, err := os.OpenFile(state.Token, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		// A concurrent start won the race: use its token.
-		if b, readErr := os.ReadFile(state.Token); readErr == nil && len(b) > 0 {
-			return string(b), nil
-		}
-		return "", err
-	}
-	if _, err := f.WriteString(token); err != nil {
-		_ = f.Close()
-		_ = os.Remove(state.Token)
-		return "", err
-	}
-	return token, f.Close()
-}
-
-func tokenEqual(got, want string) bool {
-	if len(got) != len(want) || len(want) == 0 {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
-}
-
-// Dial connects to a running daemon and authenticates.
-func Dial(state State) (*Client, error) {
-	token, err := ensureToken(state)
-	if err != nil {
-		return nil, err
-	}
-	conn, err := net.DialTimeout("unix", state.Socket, 2*time.Second)
-	if err != nil {
-		return nil, fmt.Errorf("no running daemon at %s (start one with `golder-telegram daemon`): %w", state.Socket, err)
-	}
-	return &Client{conn: conn, token: token, r: bufio.NewReader(conn)}, nil
-}
-
-// Client is one authenticated daemon connection. Calls are serialized: the
-// protocol is one request per line with one response.
-type Client struct {
-	conn  net.Conn
-	token string
-	r     *bufio.Reader
-}
-
-func (c *Client) Close() error { return c.conn.Close() }
-
-// Call sends one request and decodes the result into out.
-func (c *Client) Call(ctx context.Context, method string, params, out any) error {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		deadline = time.Now().Add(60 * time.Second)
-	}
-	_ = c.conn.SetDeadline(deadline)
-	var raw json.RawMessage
-	if params != nil {
-		b, err := json.Marshal(params)
-		if err != nil {
-			return err
-		}
-		raw = b
-	}
-	if err := json.NewEncoder(c.conn).Encode(Request{Token: c.token, Method: method, Params: raw}); err != nil {
-		return fmt.Errorf("send request: %w", err)
-	}
-	line, err := c.r.ReadBytes('\n')
-	if err != nil {
-		return fmt.Errorf("read response: %w", err)
-	}
-	var resp Response
-	if err := json.Unmarshal(line, &resp); err != nil {
-		return fmt.Errorf("decode response: %w", err)
-	}
-	if !resp.OK {
-		if resp.Error == "" {
-			return errors.New("daemon refused the request")
-		}
-		return errors.New(resp.Error)
-	}
-	if out == nil || len(resp.Result) == 0 {
-		return nil
-	}
-	return json.Unmarshal(resp.Result, out)
+// CallOnce dials, performs one call, and closes.
+func CallOnce(ctx context.Context, state State, method string, params, out any) error {
+	return daemon.CallOnce(ctx, state.State, method, params, out)
 }
 
 // serve accepts daemon connections until ctx is cancelled.
 func serve(ctx context.Context, state State, handler func(context.Context, Request) (any, error)) error {
-	token, err := ensureToken(state)
-	if err != nil {
-		return err
-	}
-	_ = os.Remove(state.Socket)
-	ln, err := net.Listen("unix", state.Socket)
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-	defer func() {
-		_ = ln.Close()
-		_ = os.Remove(state.Socket)
-	}()
-	if err := os.Chmod(state.Socket, 0o600); err != nil {
-		return fmt.Errorf("socket permissions: %w", err)
-	}
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-		go handleConn(ctx, conn, token, handler)
-	}
-}
-
-func handleConn(ctx context.Context, conn net.Conn, token string, handler func(context.Context, Request) (any, error)) {
-	defer conn.Close()
-	r := bufio.NewReaderSize(conn, 64<<10)
-	line, err := r.ReadBytes('\n')
-	if err != nil || len(line) > maxRequestBytes {
-		return
-	}
-	var req Request
-	if err := json.Unmarshal(line, &req); err != nil || !tokenEqual(req.Token, token) {
-		_ = json.NewEncoder(conn).Encode(Response{Error: "unauthorized"})
-		return
-	}
-	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
-	result, err := handler(ctx, req)
-	if err != nil {
-		_ = json.NewEncoder(conn).Encode(Response{Error: err.Error()})
-		return
-	}
-	b, err := json.Marshal(result)
-	if err != nil {
-		_ = json.NewEncoder(conn).Encode(Response{Error: err.Error()})
-		return
-	}
-	_ = json.NewEncoder(conn).Encode(Response{OK: true, Result: b})
+	return daemon.Serve(ctx, state.State, handler)
 }
