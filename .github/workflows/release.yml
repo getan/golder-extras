@@ -3,15 +3,16 @@
 #   telegram-v0.2.1   -> golder-telegram 0.2.1
 #   netease-v0.2.1    -> golder-netease  0.2.1
 #
-# The version continues from the last joint release (0.2.0) instead of restarting
-# at 0.1.0: a program's version must never move backwards.
+# Why not GoReleaser: its OSS build parses the whole tag as a semantic version,
+# so a prefixed tag is rejected, the prefix-stripping options are Pro-only, and
+# the GORELEASER_CURRENT_TAG workaround fails its own check ("git tag 0.2.1 was
+# not made against commit ...") because it looks for a tag named exactly like the
+# version. Rather than fight that, the release is a plain build plus `gh release`:
+# the tag, the version and the artifact names are all explicit here, and a
+# prefixed tag needs no translation.
 #
-# GoReleaser's OSS build parses the whole tag as a semantic version and rejects
-# `telegram-v0.2.1` ("invalid semantic version"); the options that would strip a
-# prefix are Pro-only. So this workflow strips the prefix itself and passes the
-# bare version through GORELEASER_CURRENT_TAG, which the tool accepts as the
-# version to publish. Each program also has its own config, so a Telegram tag can
-# never build a NetEase binary or the other way around.
+# Each program is built for darwin/linux on amd64/arm64 with CGO_ENABLED=0, so
+# the archives are the same code that runs on the build machine.
 name: release
 
 on:
@@ -44,16 +45,10 @@ jobs:
           case "$tag" in
             telegram-v*)
               program=telegram
-              config=.goreleaser.telegram.yaml
-              echo "program=$program" >> "$GITHUB_OUTPUT"
-              echo "config=$config" >> "$GITHUB_OUTPUT"
               version="${tag#telegram-v}"
               ;;
             netease-v*)
               program=netease
-              config=.goreleaser.netease.yaml
-              echo "program=$program" >> "$GITHUB_OUTPUT"
-              echo "config=$config" >> "$GITHUB_OUTPUT"
               version="${tag#netease-v}"
               ;;
             *)
@@ -65,17 +60,74 @@ jobs:
             echo "::error::'$version' after the prefix is not a semantic version"
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "program=$program"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
           echo "releasing $program $version"
 
-      - name: goreleaser
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean --config ${{ steps.resolve.outputs.config }}
+      - name: Build archives
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The bare version, with the tag prefix already removed. This is what
-          # makes independent versions work without the Pro build.
-          GORELEASER_CURRENT_TAG: ${{ steps.resolve.outputs.version }}
+          PROGRAM: ${{ steps.resolve.outputs.program }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          case "$PROGRAM" in
+            telegram)
+              pkg=github.com/getan/golder-extras/telegram/internal/tgcli
+              main=./telegram/cmd/golder-telegram
+              readme=telegram/README.md
+              ;;
+            netease)
+              pkg=github.com/getan/golder-extras/internal/necli
+              main=./netease/cmd/golder-netease
+              readme=netease/README.md
+              ;;
+          esac
+          out=dist
+          rm -rf "$out"; mkdir -p "$out"
+          for os in darwin linux; do
+            for arch in amd64 arm64; do
+              bin="golder-$PROGRAM"
+              GOOS=$os GOARCH=$arch CGO_ENABLED=0 \
+                go build -trimpath \
+                  -ldflags "-s -w -X $pkg.Version=$VERSION" \
+                  -o "$out/$bin" "$main"
+              name="golder-${PROGRAM}_${VERSION}_${os}_${arch}"
+              mkdir -p "$out/$name"
+              cp "$out/$bin" "$out/$name/"
+              cp LICENSE README.md "$readme" "$out/$name/"
+              tar -C "$out/$name" -czf "$out/$name.tar.gz" .
+              rm -rf "$out/$name" "$out/$bin"
+            done
+          done
+          ( cd "$out" && sha256sum ./*.tar.gz > checksums.txt )
+          ls -l "$out"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROGRAM: ${{ steps.resolve.outputs.program }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          title="golder-$PROGRAM $VERSION"
+          notes=$(cat <<NOTES
+          ## golder-$PROGRAM $VERSION
+
+          $(sed -n '3,12p' README.md)
+
+          Install:
+
+          \`\`\`sh
+          tar -xzf golder-${PROGRAM}_${VERSION}_<os>_<arch>.tar.gz
+          install -m 0755 golder-$PROGRAM ~/.local/bin/
+          golder-$PROGRAM --version
+          \`\`\`
+
+          Archives cover darwin and linux on amd64 and arm64, built with CGO_ENABLED=0.
+          See the program README for the first run.
+          NOTES
+          )
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt \
+            --title "$title" --notes "$notes" --verify-tag
