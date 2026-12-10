@@ -61,13 +61,15 @@ it. Starting the program again attaches to the running instance.
 
 ### Download a release
 
-Each program is released under its own tag prefix, so a NetEase release never
-republishes a Telegram binary that did not change:
+The two programs are versioned **independently**. Each has its own tag prefix,
+its own goreleaser config and its own release page, so a NetEase release never
+republishes a Telegram binary that did not change, and the two version numbers
+do not have to move together.
 
-| Program | Tag prefix | Archive |
-|---|---|---|
-| `golder-telegram` | `telegram-v*` | `golder-telegram_<version>_<os>_<arch>.tar.gz` |
-| `golder-netease` | `netease-v*` | not released yet |
+| Program | Tag prefix | Example | Archive |
+|---|---|---|---|
+| `golder-telegram` | `telegram-v*` | `telegram-v0.3.0` | `golder-telegram_0.3.0_<os>_<arch>.tar.gz` |
+| `golder-netease` | `netease-v*` | `netease-v0.1.0` | `golder-netease_0.1.0_<os>_<arch>.tar.gz` |
 
 Archives cover `darwin` and `linux` on `amd64` and `arm64`. Every program is
 pure Go (`CGO_ENABLED=0`), so the archive you download is the same code that
@@ -75,10 +77,13 @@ runs on the build machine.
 
 ```sh
 # pick the archive for this machine
-tar -xzf golder-telegram_*_darwin_arm64.tar.gz
+tar -xzf golder-telegram_0.3.0_darwin_arm64.tar.gz
 install -m 0755 golder-telegram ~/.local/bin/
 golder-telegram --version
 ```
+
+`--version` reports the tag that produced the archive, so a stale binary is easy
+to spot.
 
 ### Build from source
 
@@ -86,11 +91,15 @@ golder-telegram --version
 git clone https://github.com/getan/golder-extras
 cd golder-extras
 go build -o ~/.local/bin/golder-telegram ./telegram/cmd/golder-telegram
+go build -o ~/.local/bin/golder-netease  ./netease/cmd/golder-netease
 ```
 
 ### First run
 
-One command does the first run:
+Each program has a one-command first run. They install side by side and share no
+state.
+
+**Telegram**
 
 ```sh
 golder-telegram login
@@ -130,6 +139,18 @@ to a daemon that is already running. Stop it with `golder-telegram stop`.
 
 `login` refuses to run while the daemon is up: two clients writing one session
 file corrupt it. Stop the daemon, log in, start it again.
+
+**NetEase**
+
+```sh
+golder-netease login    # QR code; -cookie pastes a browser cookie instead
+golder-netease up
+```
+
+The NetEase login needs nothing else: no application registration, no
+environment variables. Playback uses `mpv` when it is installed (pause, seek,
+track-end events) and falls back to the system player otherwise; `status` reports
+which backend is active and what it supports.
 
 ### Terminal commands
 

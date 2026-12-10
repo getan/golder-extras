@@ -1,26 +1,27 @@
-# Release golder-telegram on a plain version tag.
+# Release one program per tag prefix, each with its own version.
 #
-# GoReleaser's OSS build parses the tag as a semantic version, so a prefixed tag
-# (`telegram-v0.1.0`) is rejected outright, and the `tag_prefix` / `release.tag`
-# options that would strip the prefix are Pro-only. The tag therefore IS the
-# version; the program is selected here, and the release title carries the name
-# (`golder-telegram v0.1.0`) so a reader can tell which program it belongs to.
+#   telegram-v0.3.0   -> golder-telegram 0.3.0
+#   netease-v0.1.0    -> golder-netease  0.1.0
 #
-# When NetEase starts publishing, this decision gets revisited: two programs with
-# independent versions in one module is the exact case the OSS tool does not
-# model. The options then are a separate repository per program, or Pro.
+# GoReleaser's OSS build parses the whole tag as a semantic version and rejects
+# `telegram-v0.3.0` ("invalid semantic version"); the options that would strip a
+# prefix are Pro-only. So this workflow strips the prefix itself and passes the
+# bare version through GORELEASER_CURRENT_TAG, which the tool accepts as the
+# version to publish. Each program also has its own config, so a Telegram tag can
+# never build a NetEase binary or the other way around.
 name: release
 
 on:
   push:
     tags:
-      - "v*"
+      - "telegram-v*"
+      - "netease-v*"
 
 permissions:
   contents: write
 
 jobs:
-  goreleaser:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,11 +33,42 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Resolve program and version
+        id: resolve
+        run: |
+          set -eu
+          tag="${GITHUB_REF_NAME}"
+          case "$tag" in
+            telegram-v*)
+              echo "program=telegram" >> "$GITHUB_OUTPUT"
+              echo "config=.goreleaser.telegram.yaml" >> "$GITHUB_OUTPUT"
+              version="${tag#telegram-v}"
+              ;;
+            netease-v*)
+              echo "program=netease" >> "$GITHUB_OUTPUT"
+              echo "config=.goreleaser.netease.yaml" >> "$GITHUB_OUTPUT"
+              version="${tag#netease-v}"
+              ;;
+            *)
+              echo "::error::tag $tag does not name a program (expected telegram-v* or netease-v*)"
+              exit 1
+              ;;
+          esac
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$'; then
+            echo "::error::'$version' after the prefix is not a semantic version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "releasing $program $version"
+
       - name: goreleaser
         uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean
+          args: release --clean --config ${{ steps.resolve.outputs.config }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The bare version, with the tag prefix already removed. This is what
+          # makes independent versions work without the Pro build.
+          GORELEASER_CURRENT_TAG: ${{ steps.resolve.outputs.version }}
