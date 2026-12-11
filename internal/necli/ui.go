@@ -5,9 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/term"
 )
 
 // RunUI is the interactive terminal client. It attaches to the daemon and never
@@ -105,6 +108,18 @@ func RunUI(ctx context.Context, state State, in io.Reader, out io.Writer) error 
 			fmt.Fprintln(out, "unknown command; use /help")
 		}
 	}
+}
+
+// RunInteractive picks the client that fits the input. A real terminal gets the
+// full-screen TUI; a pipe, a script or --no-tui keeps the line UI, which is the
+// same surface the tests and the docs have always used.
+func RunInteractive(ctx context.Context, state State, in io.Reader, out io.Writer, noTUI bool) error {
+	if !noTUI {
+		if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+			return RunTUI(ctx, state)
+		}
+	}
+	return RunUI(ctx, state, in, out)
 }
 
 func printHelp(out io.Writer) {

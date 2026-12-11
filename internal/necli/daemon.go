@@ -52,12 +52,28 @@ func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (a
 	switch req.Method {
 	case "status":
 		return svc.Status(ctx)
+	case "player_status":
+		// Local only: the TUI polls this once a second, and Status would ask
+		// the provider who is signed in on every poll.
+		return svc.PlayerStatus(), nil
 	case "search":
 		var p searchParams
 		if err := daemon.DecodeParams(req, &p); err != nil {
 			return nil, err
 		}
 		return svc.Search(p.Query, p.Limit)
+	case "liked":
+		var p searchParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		return svc.Liked(p.Limit)
+	case "roam":
+		var p searchParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		return svc.Roam(p.Limit)
 	case "playlists":
 		var p playlistsParams
 		if err := daemon.DecodeParams(req, &p); err != nil {
@@ -76,6 +92,18 @@ func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (a
 			return nil, err
 		}
 		return svc.PlaySong(ctx, p.ID)
+	case "play_list":
+		var p playListParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		return d.playList(ctx, svc, p)
+	case "play_queue":
+		var p idParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		return d.playQueueEntry(ctx, svc, p.ID)
 	case "play_playlist":
 		var p idParams
 		if err := daemon.DecodeParams(req, &p); err != nil {
@@ -128,6 +156,29 @@ func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (a
 			return nil, err
 		}
 		return d.like(svc, p)
+	case "like_current":
+		// The TUI asks for "like what is playing" without knowing the id; the
+		// daemon knows it, and the same confirmation gate still applies.
+		var p likeParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		track, _, _, _ := d.Player.Snapshot()
+		if track.ID == 0 {
+			return nil, fmt.Errorf("nothing is playing")
+		}
+		p.SongID = track.ID
+		return d.like(svc, p)
+	case "like_state":
+		var p idParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		liked, err := svc.LikeState(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"song_id": p.ID, "liked": liked}, nil
 	case "confirmations":
 		out := d.Confirm.Pending()
 		if out == nil {
@@ -150,6 +201,71 @@ func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (a
 	default:
 		return nil, fmt.Errorf("unknown method %q", req.Method)
 	}
+}
+
+// playQueueEntry starts the queue entry with this id and moves the queue cursor
+// to it. The UI's queue view plays by clicking a row, and "next" only means
+// something if the cursor moved with the person rather than staying behind.
+func (d Daemon) playQueueEntry(ctx context.Context, svc *Service, id int64) (any, error) {
+	tracks := d.Queue.Snapshot()
+	idx := -1
+	for i, t := range tracks {
+		if t.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("song %d is not in the queue", id)
+	}
+	t := d.Queue.Jump(idx)
+	if t == nil {
+		return nil, fmt.Errorf("song %d is not in the queue", id)
+	}
+	if err := d.Player.Play(ctx, *t); err != nil {
+		u, rerr := svc.api.SongURL(t.ID, 0)
+		if rerr != nil || u.URL == "" {
+			return nil, err
+		}
+		fresh := *t
+		fresh.URL = u.URL
+		if err := d.Player.Play(ctx, fresh); err != nil {
+			return nil, err
+		}
+	}
+	return svc.Status(ctx)
+}
+
+// playList replaces the queue with the list the person is looking at and starts
+// at the clicked row. Only that row is resolved now: resolving 300 liked songs
+// up front would be 300 network calls on one click, and the queue already knows
+// how to resolve an entry lazily when next/prev reaches it.
+func (d Daemon) playList(ctx context.Context, svc *Service, p playListParams) (any, error) {
+	if len(p.Tracks) == 0 {
+		return nil, fmt.Errorf("the list is empty")
+	}
+	if p.Start < 0 || p.Start >= len(p.Tracks) {
+		p.Start = 0
+	}
+	tracks := make([]player.Track, 0, len(p.Tracks))
+	for _, it := range p.Tracks {
+		tracks = append(tracks, player.Track{ID: it.ID, Name: it.Name, Artist: it.Artist})
+	}
+	d.Queue.Replace(tracks)
+	t := d.Queue.Jump(p.Start)
+	if t == nil {
+		return nil, fmt.Errorf("the list is empty")
+	}
+	u, err := svc.api.SongURL(t.ID, 0)
+	if err != nil || u.URL == "" {
+		return nil, fmt.Errorf("no playable stream for %q (region, VIP, or withdrawn)", t.Name)
+	}
+	first := *t
+	first.URL = u.URL
+	if err := d.Player.Play(ctx, first); err != nil {
+		return nil, err
+	}
+	return svc.Status(ctx)
 }
 
 // step moves the queue one track and starts it.
@@ -232,6 +348,21 @@ type seekParams struct {
 
 type volumeParams struct {
 	Percent int `json:"percent"`
+}
+
+// playListParams is "play this whole visible list, starting here": the TUI's
+// click-a-row semantic on the liked/roam/search views. Entries carry their
+// labels so the daemon does not have to fetch metadata for every row: only the
+// starting track needs a stream URL now, and later tracks resolve on demand.
+type playListParams struct {
+	Tracks []playListItem `json:"tracks"`
+	Start  int            `json:"start"`
+}
+
+type playListItem struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Artist string `json:"artist"`
 }
 
 type likeParams struct {

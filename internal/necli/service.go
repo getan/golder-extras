@@ -60,6 +60,30 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	}, nil
 }
 
+// playerStatus is the local half of Status. It exists so the UI can poll the
+// player without asking the provider who is signed in: that check is a network
+// call, and a once-a-second poll must not become one.
+type playerStatus struct {
+	Backend string       `json:"backend"`
+	Track   player.Track `json:"track"`
+	State   player.State `json:"state"`
+	Volume  int          `json:"volume"`
+	Queue   int          `json:"queue"`
+}
+
+// PlayerStatus is the local answer the TUI polls: no provider call, no login
+// check, just what the daemon already knows.
+func (s *Service) PlayerStatus() playerStatus {
+	track, st, _, vol := s.player.Snapshot()
+	return playerStatus{
+		Backend: player.Which(s.player),
+		Track:   track,
+		State:   st,
+		Volume:  vol,
+		Queue:   s.queue.Len(),
+	}
+}
+
 // playOutcome is the honest result of a play request: either a track started or
 // a reason it did not, with the id so a caller can report the right one.
 type playOutcome struct {

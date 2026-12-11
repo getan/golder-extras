@@ -31,7 +31,7 @@ func main() {
 
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
-	"status": true, "stop": true, "print-config": true,
+	"status": true, "stop": true, "print-config": true, "connect": true,
 }
 
 func run(args []string, out, errOut io.Writer) error {
@@ -60,6 +60,8 @@ func run(args []string, out, errOut io.Writer) error {
 	stateDir := fs.String("state", "", "private state directory (default: ~/.local/state/golder-netease)")
 	version := fs.Bool("version", false, "print the version")
 	fromCookie := fs.Bool("cookie", false, "log in with a pasted browser cookie instead of a QR code")
+	noTUI := fs.Bool("no-tui", false, "keep the line interface instead of the full-screen TUI")
+	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -117,7 +119,7 @@ func run(args []string, out, errOut io.Writer) error {
 		if started {
 			fmt.Fprintln(out, "daemon started")
 		}
-		return necli.RunUI(ctx, state, os.Stdin, out)
+		return necli.RunInteractive(ctx, state, os.Stdin, out, *noTUI)
 	case "print-config":
 		exe, err := os.Executable()
 		if err != nil {
@@ -140,9 +142,11 @@ state_dir = true
 `, strconv.Quote(exe))
 		return nil
 	case "ui":
-		return necli.RunUI(ctx, state, os.Stdin, out)
+		return necli.RunInteractive(ctx, state, os.Stdin, out, *noTUI)
+	case "connect":
+		return necli.ConnectGolder(ctx, state, out, *dryRun)
 	default:
-		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, stop, print-config, version or help", command)
+		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, stop, connect, print-config, version or help", command)
 	}
 }
 
@@ -164,9 +168,16 @@ func usage(out io.Writer) {
   golder-netease login        sign in by scanning a QR code
   golder-netease login -cookie  sign in with a pasted browser cookie
   golder-netease mcp          MCP stdio adapter for Golder
+  golder-netease connect      register this binary with Golder and enable it
   golder-netease status       print player and login state
   golder-netease stop         stop the daemon
   golder-netease print-config print a Golder [mcp.servers.netease] table
+
+up and ui open a full-screen TUI in a real terminal. Four tabs: 1 喜欢
+(liked, loaded at startup), 2 漫游 (personal FM, r for a new batch),
+3 搜索, 4 队列. j/k or arrows move, enter or a click plays a row, space
+pauses, n/p switch tracks, / searches, tab cycles tabs. Piped input and
+--no-tui keep the line interface.
 
 Playback uses mpv when it is installed (pause, seek, track-end events) and
 falls back to the system player otherwise (play and stop only).`)

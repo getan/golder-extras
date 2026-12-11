@@ -11,6 +11,7 @@ golder-netease daemon   # run the daemon in the foreground
 golder-netease status   # player, login and queue state
 golder-netease stop     # stop the daemon
 golder-netease mcp      # MCP stdio adapter for Golder
+golder-netease connect  # register with Golder and enable it in one command
 golder-netease print-config  # print a [mcp.servers.netease] table
 ```
 
@@ -39,7 +40,42 @@ The player is chosen at startup:
 backend supports instead of assuming. A track that cannot be played (region,
 VIP, withdrawn) comes back as `playing: false` with a reason, not as an error.
 
-## UI commands
+## TUI
+
+`up` and `ui` open a full-screen TUI when stdin is a real terminal. The mouse
+works: click a row to play it, click the tabs to switch view, click the volume
+bar to set it, scroll to move through the list.
+
+```
+1 喜欢   2 漫游   3 搜索   4 队列      (tab cycles)
+
+j/k, ↑/↓        move              enter        play selected
+space           pause/resume      n / p        next / previous track
++ / -           volume ±5         /            search
+l               like now playing  r            new 漫游 batch
+q               quit
+```
+
+The first tab is **我喜欢的音乐**, loaded at startup. The second is **漫游**
+(personal FM), fetched when the tab is first opened and again on `r` — each
+batch is new. Search and the play queue are the other two tabs.
+
+Clicking a row plays it and replaces the queue with the visible list, starting
+at that row; only the clicked track's stream URL is resolved immediately, and
+later tracks resolve when `next` reaches them. The header shows the current
+track, backend, volume, queue size, login state and the two list counts. The
+list refreshes once a second over the local socket, so a track started by the
+agent over MCP, or one that ended on its own, shows up without a keypress.
+
+Piped input, a non-TTY, or `--no-tui` keeps the line interface below; scripts
+and tests use it unchanged.
+
+`l` follows the same confirmation gate as the MCP tool: the first press only
+registers a ticket and shows a prompt, and the second press consumes it and
+writes the like. The header heart shows `♥` liked, `♡` not liked, and `♡` also
+when the state could not be checked.
+
+## UI commands (--no-tui)
 
 ```
 /search <kw>              search songs

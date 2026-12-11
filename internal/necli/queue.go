@@ -96,3 +96,29 @@ func (q *Queue) Position() (index int, current int64) {
 	defer q.mu.Unlock()
 	return q.pos, q.current
 }
+
+// At returns one entry by index, or nil when out of range.
+func (q *Queue) At(i int) *player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if i < 0 || i >= len(q.tracks) {
+		return nil
+	}
+	t := q.tracks[i]
+	return &t
+}
+
+// Jump moves the cursor to i and returns that entry. It is how the UI plays a
+// clicked queue row: the queue stays the play order, and the cursor follows the
+// person rather than the other way round.
+func (q *Queue) Jump(i int) *player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if i < 0 || i >= len(q.tracks) {
+		return nil
+	}
+	q.pos = i
+	t := q.tracks[i]
+	q.current = t.ID
+	return &t
+}
