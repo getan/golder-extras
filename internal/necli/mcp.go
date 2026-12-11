@@ -322,7 +322,13 @@ func playList(ctx context.Context, call func(context.Context, string, any, any) 
 		items = append(items, playListItem{ID: s.ID, Name: s.Name,
 			Artist: strings.Join(s.Artists, " / ")})
 	}
-	return rawCall(ctx, call, "play_list", playListParams{Tracks: items, Start: p.Start})
+	start := p.Start
+	if start < 0 || start >= len(items) {
+		start = 0
+	}
+	return rawCall(ctx, call, "play_list", playListParams{
+		Tracks: items, Start: start, StartID: items[start].ID,
+	})
 }
 
 // playParams accepts either a song or a playlist, never both: the two mean

@@ -848,14 +848,18 @@ func (m *TUI) View() string {
 
 func (m *TUI) renderRow(i int, selected bool) string {
 	var label, sub string
+	// The playing marker is the track id from the player, not the cursor and
+	// not the queue index: it must move by itself when playback advances, in
+	// every view (liked/roam/search/queue).
+	playingID := m.status.Track.ID
 	if m.view == viewQueue {
 		if i >= len(m.queue.Tracks) {
 			return ""
 		}
 		t := m.queue.Tracks[i]
 		label, sub = t.Name, t.Artist
-		if i == m.queue.Index {
-			label = "▸ " + label
+		if playingID != 0 && t.ID == playingID {
+			label = "♪ " + label
 		}
 	} else {
 		list := m.list(m.view)
@@ -864,6 +868,9 @@ func (m *TUI) renderRow(i int, selected bool) string {
 		}
 		s := list[i]
 		label, sub = s.Name, strings.Join(s.Artists, " / ")
+		if playingID != 0 && s.ID == playingID {
+			label = "♪ " + label
+		}
 	}
 	line := fmt.Sprintf("%-44s %s", clip(label, 44), dimStyle.Render(clip(sub, 28)))
 	if selected {

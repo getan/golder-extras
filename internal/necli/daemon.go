@@ -325,45 +325,49 @@ func (d Daemon) playQueueEntry(ctx context.Context, svc *Service, id int64) (any
 	return svc.Status(ctx)
 }
 
-// playList replaces the queue with the list the person is looking at and starts
-// at the clicked row. Only that row is resolved now: resolving 300 liked songs
-// up front would be 300 network calls on one click, and the queue already knows
-// how to resolve an entry lazily when next/prev reaches it.
-func (d Daemon) playList(ctx context.Context, svc *Service, p playListParams) (any, error) {
-	if len(p.Tracks) == 0 {
-		return nil, fmt.Errorf("the list is empty")
+// playListStart resolves the clicked entry. start_id wins over start: an index
+// can drift when the provider list and the queue differ, and silently playing
+// a different song is worse than failing.
+func playListStart(tracks []playListItem, start int, startID int64) (int, error) {
+	if len(tracks) == 0 {
+		return 0, fmt.Errorf("the list is empty")
 	}
-	if p.Start < 0 || p.Start >= len(p.Tracks) {
-		p.Start = 0
-	}
-	tracks := make([]player.Track, 0, len(p.Tracks))
-	start := p.Start
-	for _, it := range p.Tracks {
-		tracks = append(tracks, player.Track{ID: it.ID, Name: it.Name, Artist: it.Artist})
-	}
-	if p.StartID > 0 {
-		start = -1
-		for i, it := range p.Tracks {
-			if it.ID == p.StartID {
-				start = i
-				break
+	if startID > 0 {
+		for i, it := range tracks {
+			if it.ID == startID {
+				return i, nil
 			}
 		}
-		if start < 0 {
-			start = p.Start
-		}
+		return 0, fmt.Errorf("track %d is not in the list", startID)
 	}
 	if start < 0 || start >= len(tracks) {
-		start = 0
+		return 0, nil
+	}
+	return start, nil
+}
+
+// playList replaces the queue with the list the person is looking at and starts
+// at the clicked row. The clicked track's stream is resolved before the queue
+// is touched, so an unplayable row reports its own reason instead of leaving a
+// new queue behind and the old song playing.
+func (d Daemon) playList(ctx context.Context, svc *Service, p playListParams) (any, error) {
+	start, err := playListStart(p.Tracks, p.Start, p.StartID)
+	if err != nil {
+		return nil, err
+	}
+	clicked := p.Tracks[start]
+	u, err := svc.api.SongURL(clicked.ID, 0)
+	if err != nil || u.URL == "" {
+		return nil, fmt.Errorf("no playable stream for %q (region, VIP, or withdrawn)", clicked.Name)
+	}
+	tracks := make([]player.Track, 0, len(p.Tracks))
+	for _, it := range p.Tracks {
+		tracks = append(tracks, player.Track{ID: it.ID, Name: it.Name, Artist: it.Artist})
 	}
 	d.Queue.Replace(tracks)
 	t := d.Queue.Jump(start)
 	if t == nil {
 		return nil, fmt.Errorf("the list is empty")
-	}
-	u, err := svc.api.SongURL(t.ID, 0)
-	if err != nil || u.URL == "" {
-		return nil, fmt.Errorf("no playable stream for %q (region, VIP, or withdrawn)", t.Name)
 	}
 	first := *t
 	first.URL = u.URL

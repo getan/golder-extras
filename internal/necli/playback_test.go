@@ -45,3 +45,19 @@ func TestQueueShuffleNextSkipsCurrent(t *testing.T) {
 		t.Fatalf("single-entry ShuffleNext = %+v", got)
 	}
 }
+
+func TestPlayListStart(t *testing.T) {
+	tracks := []playListItem{{ID: 11}, {ID: 22}, {ID: 33}}
+	if got, err := playListStart(tracks, 1, 33); err != nil || got != 2 {
+		t.Fatalf("start_id should win over index: got %d, %v", got, err)
+	}
+	if _, err := playListStart(tracks, 1, 44); err == nil {
+		t.Fatal("an unknown start_id must be an error, not a fallback to another song")
+	}
+	if got, err := playListStart(tracks, 5, 0); err != nil || got != 0 {
+		t.Fatalf("out-of-range index without start_id should clamp: got %d, %v", got, err)
+	}
+	if _, err := playListStart(nil, 0, 0); err == nil {
+		t.Fatal("an empty list must be an error")
+	}
+}
