@@ -178,7 +178,13 @@ func resolveChat(ctx context.Context, api *tg.Client, chatID int64) (Chat, error
 			}
 		}
 	}
-	return lookupPeer(ctx, api, chatID)
+	if chat, err := lookupPeer(ctx, api, chatID); err == nil {
+		return chat, nil
+	}
+	// A saved contact you have never chatted with has no dialog page entry, so
+	// the two paths above miss it. The address book carries its access hash,
+	// which is what reading history or sending to that user needs.
+	return findContact(ctx, api, chatID)
 }
 
 // lookupPeer resolves one id without the dialog-page limit. getPeerDialogs
@@ -224,16 +230,27 @@ func lookupPeer(ctx context.Context, api *tg.Client, chatID int64) (Chat, error)
 	return Chat{}, fmt.Errorf("chat %d not found: Telegram did not return it by id (it may be a private peer this account is not part of)", chatID)
 }
 
-// readHistory returns the newest messages of one chat, oldest first.
-func readHistory(ctx context.Context, api *tg.Client, chatID int64, limit int) ([]Message, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
+// readHistory returns messages of one chat, oldest first. offsetID reads older
+// than that message, which is how a long conversation is paged backwards.
+func readHistory(ctx context.Context, api *tg.Client, chatID int64, limit, offsetID int) ([]Message, error) {
 	target, err := resolveChat(ctx, api, chatID)
 	if err != nil {
 		return nil, err
 	}
-	res, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: target.peer, Limit: limit})
+	return readHistoryPeer(ctx, api, target, limit, offsetID)
+}
+
+// readHistoryPeer is the history call for an already-resolved peer, which the
+// username path needs: that peer may be neither a contact nor a dialog.
+func readHistoryPeer(ctx context.Context, api *tg.Client, target Chat, limit, offsetID int) ([]Message, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	req := &tg.MessagesGetHistoryRequest{Peer: target.peer, Limit: limit}
+	if offsetID > 0 {
+		req.OffsetID = offsetID
+	}
+	res, err := api.MessagesGetHistory(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("read history: %w", err)
 	}
@@ -272,15 +289,29 @@ func readHistory(ctx context.Context, api *tg.Client, chatID int64, limit int) (
 
 // sendMessage posts text into one chat.
 func sendMessage(ctx context.Context, api *tg.Client, chatID int64, text string) error {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return errors.New("message text is empty")
-	}
 	target, err := resolveChat(ctx, api, chatID)
 	if err != nil {
 		return err
 	}
-	if _, err := message.NewSender(api).To(target.peer).Text(ctx, text); err != nil {
+	return sendToPeer(ctx, api, target, text, 0)
+}
+
+// sendToPeer posts text to a resolved peer, optionally as a reply.
+func sendToPeer(ctx context.Context, api *tg.Client, target Chat, text string, replyTo int) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errors.New("message text is empty")
+	}
+	sender := message.NewSender(api).To(target.peer)
+	var (
+		err error
+	)
+	if replyTo > 0 {
+		_, err = sender.Reply(replyTo).Text(ctx, text)
+	} else {
+		_, err = sender.Text(ctx, text)
+	}
+	if err != nil {
 		return fmt.Errorf("send: %w", err)
 	}
 	return nil

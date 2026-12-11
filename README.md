@@ -161,8 +161,13 @@ which backend is active and what it supports.
 
 ```
 /chats                       list the newest chats
-/read <chat-id> [limit]      read messages, oldest first
-/send <chat-id> <text>       send one message
+/contacts [limit]            list saved contacts
+/findcontact <query>         search contacts, groups and channels
+/user <@username>            resolve a username to a chat
+/info <chat-id>              title, about and members
+/read <chat-id> [limit] [before-id]   read messages, page backwards
+/send <chat-id|@user> <text> send one message
+/reply <chat-id> <msg-id> <text>      reply to one message
 /search <query>              search every chat
 /find <chat-id> <query>      search one chat
 /markread <chat-id> [msg-id] mark a chat read
@@ -191,6 +196,10 @@ args = ["mcp"]
 allowed_tools = [
   "telegram_status",
   "telegram_list_chats",
+  "telegram_list_contacts",
+  "telegram_search_contacts",
+  "telegram_resolve_username",
+  "telegram_chat_info",
   "telegram_read",
   "telegram_search",
   "telegram_mark_read",
@@ -219,10 +228,14 @@ credentials in this table; logging in happens in the terminal.
 |---|---|
 | `telegram_status` | daemon state and the signed-in account |
 | `telegram_list_chats` | newest chats, unread counts, previews |
-| `telegram_read` | newest messages of one chat |
+| `telegram_list_contacts` | saved contacts, sorted by name |
+| `telegram_search_contacts` | people, groups and channels by name or username |
+| `telegram_resolve_username` | @username to a chat id and title |
+| `telegram_chat_info` | title, about, member count; members for small groups |
+| `telegram_read` | messages of one chat, newest page or older via `before_id` |
 | `telegram_search` | search one chat or every chat |
 | `telegram_mark_read` | clear a chat's unread badge |
-| `telegram_send` | send text, after a person approves it |
+| `telegram_send` | send text or reply, after a person approves it |
 
 Message and chat content is returned as untrusted data. `telegram_send` is
 gated: the first call transmits nothing and returns a ticket, the person

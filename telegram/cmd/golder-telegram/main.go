@@ -89,7 +89,11 @@ func run(args []string, out, errOut io.Writer) error {
 		defer logFile.Close()
 		logf := func(format string, a ...any) { fmt.Fprintf(logFile, format+"\n", a...) }
 		fmt.Fprintln(out, "golder-telegram daemon serving", state.Socket)
-		return tgcli.Daemon{State: state, AppID: creds.ID, AppHash: creds.Hash}.Run(ctx, logf)
+		// The gate is what makes an MCP send need a person: without it the
+		// daemon refuses sends entirely, and with it every send is approved
+		// once in this terminal before it leaves.
+		return tgcli.Daemon{State: state, AppID: creds.ID, AppHash: creds.Hash,
+			Confirm: tgcli.NewConfirmer()}.Run(ctx, logf)
 	case "login":
 		return tgcli.LoginCommand(ctx, state, out)
 	case "mcp":
@@ -111,7 +115,11 @@ enabled = false
 transport = "stdio"
 command = %s
 args = ["mcp"]
-allowed_tools = ["telegram_status", "telegram_list_chats", "telegram_read", "telegram_send"]
+allowed_tools = [
+  "telegram_status", "telegram_list_chats", "telegram_list_contacts",
+  "telegram_search_contacts", "telegram_resolve_username", "telegram_chat_info",
+  "telegram_read", "telegram_search", "telegram_mark_read", "telegram_send",
+]
 call_timeout = "60s"
 network = false
 state_dir = true

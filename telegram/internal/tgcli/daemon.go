@@ -33,15 +33,42 @@ type chatsParams struct {
 type readParams struct {
 	ChatID int64 `json:"chat_id"`
 	Limit  int   `json:"limit"`
+	// OffsetID reads messages older than this id, which is how a long
+	// conversation is paged backwards.
+	OffsetID int `json:"before_id,omitempty"`
+	// Username addresses a peer that is neither a contact nor a dialog.
+	Username string `json:"username,omitempty"`
 }
 
 type sendParams struct {
 	ChatID int64  `json:"chat_id"`
 	Text   string `json:"text"`
+	// Username is an alternative to ChatID: the daemon resolves it to a peer
+	// before the confirmation gate, so the ticket still carries a numeric id.
+	Username string `json:"username,omitempty"`
+	// ReplyTo answers that message instead of posting a new one.
+	ReplyTo int `json:"reply_to,omitempty"`
 
 	// ConfirmID is the ticket returned by a previous send request. A call
 	// without it never sends: it asks for a confirmation instead.
 	ConfirmID string `json:"confirm_id,omitempty"`
+}
+
+type contactsParams struct {
+	Limit int `json:"limit,omitempty"`
+}
+
+type contactSearchParams struct {
+	Query string `json:"query"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+type usernameParams struct {
+	Username string `json:"username"`
+}
+
+type chatInfoParams struct {
+	ChatID int64 `json:"chat_id"`
 }
 
 type searchParams struct {
@@ -117,7 +144,17 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				if err := decodeParams(req, &p); err != nil {
 					return nil, err
 				}
-				return readHistory(ctx, client.API(), p.ChatID, p.Limit)
+				if strings.TrimSpace(p.Username) != "" {
+					chat, err := resolveUsername(ctx, client.API(), p.Username)
+					if err != nil {
+						return nil, err
+					}
+					return readHistoryPeer(ctx, client.API(), chat, p.Limit, p.OffsetID)
+				}
+				if p.ChatID == 0 {
+					return nil, fmt.Errorf("chat_id or username is required")
+				}
+				return readHistory(ctx, client.API(), p.ChatID, p.Limit, p.OffsetID)
 			case "send":
 				var p sendParams
 				if err := decodeParams(req, &p); err != nil {
@@ -160,6 +197,35 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 					return searchInChat(ctx, client.API(), p.ChatID, p.Query, p.Limit)
 				}
 				return searchGlobal(ctx, client.API(), p.Query, p.Limit)
+			case "contacts":
+				var p contactsParams
+				if len(req.Params) > 0 {
+					if err := json.Unmarshal(req.Params, &p); err != nil {
+						return nil, err
+					}
+				}
+				return listContacts(ctx, client.API(), p.Limit)
+			case "contact_search":
+				var p contactSearchParams
+				if err := decodeParams(req, &p); err != nil {
+					return nil, err
+				}
+				return searchContacts(ctx, client.API(), p.Query, p.Limit)
+			case "resolve_username":
+				var p usernameParams
+				if err := decodeParams(req, &p); err != nil {
+					return nil, err
+				}
+				return resolveUsername(ctx, client.API(), p.Username)
+			case "chat_info":
+				var p chatInfoParams
+				if err := decodeParams(req, &p); err != nil {
+					return nil, err
+				}
+				if p.ChatID == 0 {
+					return nil, fmt.Errorf("chat_id is required")
+				}
+				return chatInfo(ctx, client.API(), p.ChatID)
 			case "mark_read":
 				var p markReadParams
 				if err := decodeParams(req, &p); err != nil {
@@ -222,14 +288,21 @@ func (d *Daemon) send(ctx context.Context, client *telegram.Client, p sendParams
 	if text == "" {
 		return nil, fmt.Errorf("message text is empty")
 	}
+	if p.ChatID == 0 && strings.TrimSpace(p.Username) != "" {
+		chat, err := resolveUsername(ctx, client.API(), p.Username)
+		if err != nil {
+			return nil, err
+		}
+		p.ChatID = chat.ID
+	}
 	if p.ChatID == 0 {
-		return nil, fmt.Errorf("chat_id is required")
+		return nil, fmt.Errorf("chat_id or username is required")
 	}
 	if d.Confirm == nil {
 		return nil, fmt.Errorf("this daemon has no confirmation gate; send from the terminal UI")
 	}
 	if p.ConfirmID == "" {
-		conf, err := d.Confirm.Request("send", p.ChatID, text)
+		conf, err := d.Confirm.RequestSend(p.ChatID, text, p.ReplyTo)
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +315,23 @@ func (d *Daemon) send(ctx context.Context, client *telegram.Client, p sendParams
 	if approved.ChatID != p.ChatID {
 		return nil, fmt.Errorf("confirmation %s was for chat %d, not %d", p.ConfirmID, approved.ChatID, p.ChatID)
 	}
-	if err := sendMessage(ctx, client.API(), approved.ChatID, approved.Summary); err != nil {
+	// Resolve the peer again rather than trusting the second call's text: the
+	// approved summary and reply target are what get sent.
+	var target Chat
+	if strings.TrimSpace(p.Username) != "" {
+		chat, err := resolveUsername(ctx, client.API(), p.Username)
+		if err != nil {
+			return nil, err
+		}
+		target = chat
+	} else {
+		chat, err := resolveChat(ctx, client.API(), approved.ChatID)
+		if err != nil {
+			return nil, err
+		}
+		target = chat
+	}
+	if err := sendToPeer(ctx, client.API(), target, approved.Summary, approved.ReplyTo); err != nil {
 		return nil, err
 	}
 	return sendResult{ChatID: approved.ChatID, Sent: true}, nil

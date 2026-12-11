@@ -16,12 +16,17 @@ import (
 // That is the difference between an annotation ("this tool is destructive") and
 // a gate.
 type Confirmation struct {
-	ID      string    `json:"id"`
-	Kind    string    `json:"kind"`
-	Target  int64     `json:"target"`
-	Summary string    `json:"summary"`
-	Created time.Time `json:"created"`
-	Expires time.Time `json:"expires"`
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Target int64  `json:"target"`
+	// Approved records that a person answered yes. The ticket stays live so the
+	// sender can consume it and act on exactly what was approved; Consume
+	// refuses an unapproved ticket, which is what makes this a gate rather than
+	// an annotation.
+	Approved bool      `json:"approved,omitempty"`
+	Summary  string    `json:"summary"`
+	Created  time.Time `json:"created"`
+	Expires  time.Time `json:"expires"`
 }
 
 // TTL bounds how long a pending action waits for a human.
@@ -64,30 +69,43 @@ func (c *Confirmer) Request(kind string, target int64, summary string) (Confirma
 	return conf, nil
 }
 
-// Pending returns the live tickets, oldest first.
+// Pending returns the live tickets still waiting for a person, oldest first.
 func (c *Confirmer) Pending() []Confirmation {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pruneLocked()
-	out := make([]Confirmation, len(c.pending))
-	copy(out, c.pending)
+	out := make([]Confirmation, 0, len(c.pending))
+	for _, conf := range c.pending {
+		if !conf.Approved {
+			out = append(out, conf)
+		}
+	}
 	return out
 }
 
-// Approve consumes a ticket on the UI side.
+// Approve marks a ticket as answered. It deliberately does not remove it: the
+// sender still has to consume it, and only an approved ticket can be consumed.
 func (c *Confirmer) Approve(id string) bool {
-	_, ok := c.Consume(id)
-	return ok
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pruneLocked()
+	for i := range c.pending {
+		if c.pending[i].ID == id && !c.pending[i].Approved {
+			c.pending[i].Approved = true
+			return true
+		}
+	}
+	return false
 }
 
-// Consume removes and returns a live ticket. A sender uses this so it learns
-// what was approved and sends that, not the caller's second guess.
+// Consume removes and returns an approved ticket. A sender uses this so it
+// learns what was approved and sends that, not the caller's second guess.
 func (c *Confirmer) Consume(id string) (Confirmation, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pruneLocked()
 	for i, conf := range c.pending {
-		if conf.ID != id {
+		if conf.ID != id || !conf.Approved {
 			continue
 		}
 		c.pending = append(c.pending[:i], c.pending[i+1:]...)

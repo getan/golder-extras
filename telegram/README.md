@@ -23,12 +23,28 @@ golder-telegram print-config  # print a [mcp.servers.telegram] table
 
 ```
 /chats                       list the newest chats
-/read <chat-id> [limit]      read messages, oldest first
-/send <chat-id> <text>       send one message
+/contacts [limit]            list saved contacts
+/findcontact <query>         search contacts, groups and channels
+/user <@username>            resolve a username to a chat
+/info <chat-id>              title, about and members
+/read <chat-id> [limit] [before-id]   read messages, page backwards
+/send <chat-id|@user> <text> send one message
+/reply <chat-id> <msg-id> <text>      reply to one message
+/search <query>              search every chat
+/find <chat-id> <query>      search one chat
+/markread <chat-id> [msg-id] mark a chat read
 /open <chat-id> <msg-id>     download a photo, voice note, audio or file
 /play <chat-id> <msg-id>     play a voice note or audio file
+/pending                     list sends waiting for your approval
+/approve <id> | /deny <id>   approve or refuse a pending send
 /status  /quit
 ```
+
+Contacts work as addresses: a saved contact that has never been a dialog can
+still be read from or sent to, because its access hash comes from the address
+book. `@username` covers people who are neither, through the official
+username-resolution call. `/read ... [before-id]` walks a long conversation
+backwards; `/reply` answers one message instead of posting a new one.
 
 Photos are shown inline when the terminal speaks the Kitty or iTerm2 inline
 image protocol; otherwise the cached path is printed. Media is downloaded only
@@ -58,11 +74,20 @@ session file corrupt it. Stop the daemon, log in, start it again.
 |---|---|
 | `telegram_status` | daemon state and the signed-in account |
 | `telegram_list_chats` | newest chats, unread counts, previews |
-| `telegram_read` | newest messages of one chat |
-| `telegram_send` | send one text message |
+| `telegram_list_contacts` | saved contacts, sorted by name |
+| `telegram_search_contacts` | people, groups and channels by name or username |
+| `telegram_resolve_username` | @username to a chat id and title |
+| `telegram_chat_info` | title, about, member count; members for small groups |
+| `telegram_read` | one chat's messages, or older pages via `before_id` |
+| `telegram_search` | search one chat or every chat |
+| `telegram_mark_read` | clear a chat's unread badge |
+| `telegram_send` | send text or reply, after a person approves it |
 
 Message and chat content is returned as data. The tools describe it as
 untrusted, and `telegram_send` is annotated destructive and non-idempotent so a
-caller does not retry an uncertain send.
+caller does not retry an uncertain send. A send is approved once in the
+terminal: the first call returns a ticket and transmits nothing, the person
+approves it with `/approve`, and a second call with that ticket sends exactly
+the approved text (and reply target).
 
 Library: `github.com/gotd/td` (see [../docs/research.md](../docs/research.md)).

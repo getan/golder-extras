@@ -14,8 +14,14 @@ func TestConfirmTicketIsSingleUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
+	if _, ok := c.Consume(conf.ID); ok {
+		t.Fatal("an unapproved ticket must not be consumable")
+	}
+	if !c.Approve(conf.ID) {
+		t.Fatal("approve: ticket missing")
+	}
 	if _, ok := c.Consume(conf.ID); !ok {
-		t.Fatal("a fresh ticket must be consumable")
+		t.Fatal("an approved ticket must be consumable")
 	}
 	if _, ok := c.Consume(conf.ID); ok {
 		t.Fatal("a ticket must not be consumable twice")
@@ -27,6 +33,9 @@ func TestConfirmCarriesTheApprovedAction(t *testing.T) {
 	conf, err := c.Request("send", 7, "the approved text")
 	if err != nil {
 		t.Fatalf("request: %v", err)
+	}
+	if !c.Approve(conf.ID) {
+		t.Fatal("approve: ticket missing")
 	}
 	got, ok := c.Consume(conf.ID)
 	if !ok {
