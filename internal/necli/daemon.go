@@ -263,29 +263,42 @@ func (d Daemon) autoAdvance(ctx context.Context, svc *Service, p player.Player, 
 			}
 			mu.Lock()
 			mode := d.Repeat.get()
-			var next *player.Track
-			switch mode {
-			case RepeatOne:
-				next = d.Queue.Current()
-			case RepeatShuffle:
-				next = d.Queue.ShuffleNext(func(n int) int { return rand.IntN(n) })
-			default:
-				next = d.Queue.WrapNext()
-			}
-			if next == nil {
-				mu.Unlock()
-				continue
-			}
-			track := *next
-			if track.URL == "" {
-				if u, err := svc.api.SongURL(track.ID, 0); err == nil {
+			// A queue entry can be unplayable (region, VIP, withdrawn). One bad
+			// entry must not leave the player stopped: walk to the next
+			// candidate, bounded by the queue length so a fully unplayable
+			// queue terminates with one clear log line.
+			started := false
+			for attempt, limit := 0, d.Queue.Len(); attempt < limit; attempt++ {
+				var next *player.Track
+				switch {
+				case mode == RepeatOne && attempt == 0:
+					next = d.Queue.Current()
+				case mode == RepeatShuffle:
+					next = d.Queue.ShuffleNext(func(n int) int { return rand.IntN(n) })
+				default:
+					next = d.Queue.WrapNext()
+				}
+				if next == nil {
+					break
+				}
+				track := *next
+				if track.URL == "" {
+					u, err := svc.api.SongURL(track.ID, 0)
+					if err != nil || u.URL == "" {
+						logf("auto-advance: skip %q: no playable stream", track.Name)
+						continue
+					}
 					track.URL = u.URL
 				}
-			}
-			if track.URL != "" {
 				if err := p.Play(ctx, track); err != nil {
-					logf("auto-advance: %v", err)
+					logf("auto-advance: play %q: %v", track.Name, err)
+					continue
 				}
+				started = true
+				break
+			}
+			if !started {
+				logf("auto-advance: no playable track in the queue")
 			}
 			mu.Unlock()
 		}

@@ -76,6 +76,13 @@ func newMPV(ctx context.Context, path, socketHint string) (*mpvBackend, error) {
 
 func (p *mpvBackend) backendName() string { return "mpv" }
 
+// naturalEnd reports whether mpv's end-file reason means the track finished by
+// itself. "stop" is what loadfile emits when a new track replaces the current
+// one, and must not advance the queue a second time.
+func naturalEnd(reason string) bool {
+	return reason == "eof" || reason == "error"
+}
+
 func (p *mpvBackend) Caps() Caps { return Caps{Pause: true, Seek: true, Next: true} }
 
 // command sends one command and waits for its reply.
@@ -125,7 +132,11 @@ func (p *mpvBackend) readLoop() {
 			Name      string `json:"name"`
 			RequestID int    `json:"request_id"`
 			Error     string `json:"error"`
-			Data      any    `json:"data"`
+			// end-file carries reason at the top level, beside the event name,
+			// not inside data. Reading it from data silently dropped every
+			// end-of-track event and disabled auto-advance.
+			Reason string `json:"reason"`
+			Data   any    `json:"data"`
 		}
 		if json.Unmarshal(line, &msg) != nil {
 			continue
@@ -147,7 +158,13 @@ func (p *mpvBackend) readLoop() {
 		switch msg.Event {
 		case "end-file":
 			p.setState(StateStopped)
-			p.emit(EventEnded)
+			// mpv also emits end-file with reason "stop" when a new loadfile
+			// replaces the current one. Treating that as "ended" made the
+			// daemon advance immediately after every explicit play, skipping
+			// a track. Only a natural end (eof) or a decode error advances.
+			if naturalEnd(msg.Reason) {
+				p.emit(EventEnded)
+			}
 		case "property-change":
 			switch msg.Name {
 			case "time-pos":
