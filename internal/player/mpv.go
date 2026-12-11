@@ -68,6 +68,9 @@ func newMPV(ctx context.Context, path, socketHint string) (*mpvBackend, error) {
 	p.enc = json.NewEncoder(conn)
 	p.r = bufio.NewReader(conn)
 	go p.readLoop()
+	// Track position for the lyric panel. observe_property is a one-time
+	// subscription; mpv then pushes time-pos as it changes.
+	go func() { _ = p.command(context.Background(), "observe_property", 1, "time-pos") }()
 	return p, nil
 }
 
@@ -145,7 +148,12 @@ func (p *mpvBackend) readLoop() {
 		case "end-file":
 			p.setState(StateStopped)
 		case "property-change":
-			if msg.Name == "pause" {
+			switch msg.Name {
+			case "time-pos":
+				if pos, ok := msg.Data.(float64); ok {
+					p.setPosition(pos)
+				}
+			case "pause":
 				if paused, ok := msg.Data.(bool); ok {
 					if paused {
 						p.setState(StatePaused)
@@ -165,6 +173,7 @@ func (p *mpvBackend) Play(ctx context.Context, t Track) error {
 	if err := p.command(ctx, "loadfile", t.URL, "replace"); err != nil {
 		return err
 	}
+	p.setPosition(0)
 	p.set(t, StatePlaying)
 	return nil
 }

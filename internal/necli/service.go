@@ -39,28 +39,30 @@ func NewService(a *api.Client, p player.Player, q *Queue) *Service {
 
 // Status is the daemon's answer to "what is going on".
 type Status struct {
-	Backend string       `json:"backend"`
-	Caps    player.Caps  `json:"caps"`
-	Playing bool         `json:"playing"`
-	Track   player.Track `json:"track"`
-	State   player.State `json:"state"`
-	Volume  int          `json:"volume"`
-	Queue   int          `json:"queue"`
-	Account api.Account  `json:"account"`
+	Backend  string       `json:"backend"`
+	Caps     player.Caps  `json:"caps"`
+	Playing  bool         `json:"playing"`
+	Track    player.Track `json:"track"`
+	State    player.State `json:"state"`
+	Volume   int          `json:"volume"`
+	Position float64      `json:"position"`
+	Queue    int          `json:"queue"`
+	Account  api.Account  `json:"account"`
 }
 
 // Status reports the player, the queue and the login.
 func (s *Service) Status(ctx context.Context) (Status, error) {
-	track, st, _, vol := s.player.Snapshot()
+	track, st, pos, vol := s.player.Snapshot()
 	return Status{
-		Backend: player.Which(s.player),
-		Caps:    s.player.Caps(),
-		Playing: st == player.StatePlaying,
-		Track:   track,
-		State:   st,
-		Volume:  vol,
-		Queue:   s.queue.Len(),
-		Account: s.api.Account(),
+		Backend:  player.Which(s.player),
+		Caps:     s.player.Caps(),
+		Playing:  st == player.StatePlaying,
+		Track:    track,
+		State:    st,
+		Volume:   vol,
+		Position: pos,
+		Queue:    s.queue.Len(),
+		Account:  s.api.Account(),
 	}, nil
 }
 
@@ -68,23 +70,25 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 // player without asking the provider who is signed in: that check is a network
 // call, and a once-a-second poll must not become one.
 type playerStatus struct {
-	Backend string       `json:"backend"`
-	Track   player.Track `json:"track"`
-	State   player.State `json:"state"`
-	Volume  int          `json:"volume"`
-	Queue   int          `json:"queue"`
+	Backend  string       `json:"backend"`
+	Track    player.Track `json:"track"`
+	State    player.State `json:"state"`
+	Volume   int          `json:"volume"`
+	Position float64      `json:"position"`
+	Queue    int          `json:"queue"`
 }
 
 // PlayerStatus is the local answer the TUI polls: no provider call, no login
 // check, just what the daemon already knows.
 func (s *Service) PlayerStatus() playerStatus {
-	track, st, _, vol := s.player.Snapshot()
+	track, st, pos, vol := s.player.Snapshot()
 	return playerStatus{
-		Backend: player.Which(s.player),
-		Track:   track,
-		State:   st,
-		Volume:  vol,
-		Queue:   s.queue.Len(),
+		Backend:  player.Which(s.player),
+		Track:    track,
+		State:    st,
+		Volume:   vol,
+		Position: pos,
+		Queue:    s.queue.Len(),
 	}
 }
 

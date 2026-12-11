@@ -26,6 +26,9 @@ type platformBackend struct {
 	// "this track ended" from "the user replaced it".
 	playing Track
 	stopped chan struct{}
+	// started is the wall clock when the current child began; this backend has
+	// no position query, so elapsed time is the honest estimate.
+	started time.Time
 }
 
 func newPlatform(bin string) *platformBackend {
@@ -54,6 +57,9 @@ func (p *platformBackend) Play(ctx context.Context, t Track) error {
 	p.mu.Unlock()
 
 	p.set(t, StatePlaying)
+	p.mu.Lock()
+	p.started = time.Now()
+	p.mu.Unlock()
 	// The watcher owns Wait, because only one caller may. It marks the track
 	// stopped unless the child was replaced first.
 	go func() {
@@ -67,6 +73,22 @@ func (p *platformBackend) Play(ctx context.Context, t Track) error {
 		}
 	}()
 	return nil
+}
+
+// Snapshot estimates the position from the start time: afplay exposes no
+// position, and reporting 0 forever would make the lyric panel freeze.
+func (p *platformBackend) Snapshot() (Track, State, float64, int) {
+	t, st, _, vol := p.shared.Snapshot()
+	if st != StatePlaying {
+		return t, st, 0, vol
+	}
+	p.mu.Lock()
+	started := p.started
+	p.mu.Unlock()
+	if started.IsZero() {
+		return t, st, 0, vol
+	}
+	return t, st, time.Since(started).Seconds(), vol
 }
 
 func (p *platformBackend) Pause(ctx context.Context) error {

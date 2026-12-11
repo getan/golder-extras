@@ -87,3 +87,18 @@ func TestLiveRoam(t *testing.T) {
 	}
 	t.Logf("roam: %d songs, first %d %q by %v", len(songs), songs[0].ID, songs[0].Name, songs[0].Artists)
 }
+
+func TestLiveLyrics(t *testing.T) {
+	c := New(liveStateDir(t))
+	if err := c.Load(); err != nil {
+		t.Fatalf("load cookies: %v", err)
+	}
+	lines, err := c.Lyrics(496869422) // 打上花火
+	if err != nil {
+		t.Fatalf("lyrics: %v", err)
+	}
+	if len(lines) == 0 {
+		t.Fatal("no lyric lines")
+	}
+	t.Logf("lyrics: %d lines, first %.2f %q", len(lines), lines[0].Time, lines[0].Text)
+}

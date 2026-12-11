@@ -83,6 +83,7 @@ type shared struct {
 	track  Track
 	state  State
 	volume int
+	pos    float64
 }
 
 func newShared() *shared { return &shared{state: StateIdle, volume: 80} }
@@ -99,12 +100,18 @@ func (s *shared) setState(st State) {
 	s.state = st
 }
 
+func (s *shared) setPosition(sec float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pos = sec
+}
+
 // Snapshot satisfies Player for both backends. It is exported because the
 // interface method is; embedding shared promotes it to each backend.
 func (s *shared) Snapshot() (Track, State, float64, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.track, s.state, 0, s.volume
+	return s.track, s.state, s.pos, s.volume
 }
 
 // ErrUnsupported is returned by a backend that cannot do an operation. The

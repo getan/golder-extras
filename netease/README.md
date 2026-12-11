@@ -69,13 +69,20 @@ track, backend, volume, queue size, login state and the two list counts. The
 list refreshes once a second over the local socket, so a track started by the
 agent over MCP, or one that ended on its own, shows up without a keypress.
 
+While a track plays, a lyric panel appears between the header and the tabs:
+previous line, current line (highlighted) and next line, following the player
+position. mpv reports an exact `time-pos`; the afplay fallback estimates it
+from elapsed time. Tracks without lyrics hide the panel automatically, and the
+list keeps its full height.
+
 Piped input, a non-TTY, or `--no-tui` keeps the line interface below; scripts
 and tests use it unchanged.
 
-`l`, or a click on the heart in the control bar, follows the same confirmation
-gate as the MCP tool: the first press only registers a ticket and shows a
-prompt, and the second press consumes it and writes the like. The heart shows
-`♥` liked, `♡` not liked, and `♡` also when the state could not be checked.
+`l`, or a click on the heart in the control bar, toggles the like in one action:
+the person's key press or click is the confirmation, so the ticket is requested
+and consumed by that same action (the MCP tool still only gets the ticket
+step). The heart shows `♥` liked, `♡` not liked, and `♡` also when the state
+could not be checked.
 Quitting the TUI (`q` or Ctrl+C) stops playback and shuts the daemon down, so
 no mpv process is left behind. The next `up` starts a fresh daemon.
 
@@ -103,9 +110,13 @@ no mpv process is left behind. The next `up` starts a fresh daemon.
 |---|---|
 | `netease_status` | backend, capabilities, current track, queue size, login |
 | `netease_search` | search songs |
+| `netease_liked` | the account's 我喜欢的音乐 |
+| `netease_roam` | a new personal-FM (漫游) batch |
+| `netease_lyrics` | timed lyric lines for one song |
+| `netease_like_state` | whether the account liked a song |
 | `netease_playlists` | list an account's playlists |
 | `netease_playlist` | one playlist with its tracks |
-| `netease_play` | play a song, or a whole playlist |
+| `netease_play` | play a song, a whole playlist, or the liked/roam list |
 | `netease_pause` / `netease_resume` / `netease_stop` | transport |
 | `netease_next` / `netease_previous` | queue movement |
 | `netease_seek` / `netease_set_volume` | position and volume |

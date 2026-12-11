@@ -2,7 +2,6 @@ package necli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -47,14 +46,10 @@ type TUI struct {
 	found         []api.Song
 	likedNow      bool
 	likedKnown    bool
-	// pendingLike is the ticket from the first l press. The second press
-	// consumes it: two deliberate keypresses with a visible prompt in between
-	// are the person's confirmation, which is what the gate is for. An agent
-	// over MCP still cannot complete it, because it cannot press a key here.
-	pendingLike  string
-	pendingTrack int64
-	message      string
-	err          error
+	lyrics        []api.LyricLine
+	lyricsFor     int64
+	message       string
+	err           error
 }
 
 type statusMsg struct {
@@ -73,6 +68,12 @@ type searchMsg struct {
 	q   string
 	er  error
 	got []api.Song
+}
+
+type lyricsMsg struct {
+	id    int64
+	lines []api.LyricLine
+	er    error
 }
 
 type listMsg struct {
@@ -209,48 +210,75 @@ func (m *TUI) refreshLikeState() tea.Cmd {
 	}
 }
 
-// likeCurrent asks the daemon for a like ticket on the playing track; the
-// terminal shows the pending request, and /approve <id> performs the write.
-func (m *TUI) likeCurrent() tea.Cmd {
-	id := m.status.Track.ID
+// fetchLyrics loads the timed lines for one track. The panel is driven by the
+// player position, so the lines are fetched once per track, not per tick.
+func (m *TUI) fetchLyrics(id int64) tea.Cmd {
 	return func() tea.Msg {
-		var out json.RawMessage
-		err := CallOnce(m.ctx, m.state, "like_current", likeParams{SongID: id}, &out)
-		return likeTicketMsg{raw: out, er: err, track: id}
+		var lines []api.LyricLine
+		err := CallOnce(m.ctx, m.state, "lyrics", idParams{ID: id}, &lines)
+		return lyricsMsg{id: id, lines: lines, er: err}
 	}
 }
 
-// likeOrConfirm is the single path behind both the l key and a heart click:
-// the first press requests a ticket, the second consumes it. That is the same
-// gate the MCP tool goes through; an agent cannot press keys in this terminal.
-func (m *TUI) likeOrConfirm() tea.Cmd {
-	if m.status.Track.ID == 0 {
+// lyricRows is the height of the always-on lyric panel: previous, current and
+// next line. No lyrics means no panel, so the list keeps its full height.
+func (m *TUI) lyricRows() int {
+	if len(m.lyrics) > 0 {
+		return 3
+	}
+	return 0
+}
+
+// lyricIndex is the line playing at pos.
+func lyricIndex(lines []api.LyricLine, pos float64) int {
+	idx := 0
+	for i, l := range lines {
+		if l.Time <= pos {
+			idx = i
+		} else {
+			break
+		}
+	}
+	return idx
+}
+
+// toggleLike flips the playing track's liked state in one action. The person's
+// click or key press is the confirmation, so the ticket is requested and
+// consumed inside this one command; an agent over MCP still cannot do that,
+// because the MCP tool only ever gets the ticket step.
+func (m *TUI) toggleLike() tea.Cmd {
+	id := m.status.Track.ID
+	if id == 0 {
 		m.message = "没有在播放的歌曲"
 		return nil
 	}
-	if m.pendingLike != "" && m.pendingTrack == m.status.Track.ID {
-		return m.confirmLike(m.pendingLike, m.pendingTrack)
-	}
-	return m.likeCurrent()
-}
-
-type likeTicketMsg struct {
-	raw   json.RawMessage
-	er    error
-	track int64
-}
-
-// confirmLike consumes a ticket and performs the write.
-func (m *TUI) confirmLike(ticket string, track int64) tea.Cmd {
+	want := !(m.likedKnown && m.likedNow)
 	return func() tea.Msg {
-		var out map[string]any
-		err := CallOnce(m.ctx, m.state, "like", likeParams{SongID: track, ConfirmID: ticket}, &out)
-		return likeDoneMsg{er: err}
+		var conf Confirmation
+		if err := CallOnce(m.ctx, m.state, "like",
+			likeParams{SongID: id, Liked: &want}, &conf); err != nil {
+			return likeDoneMsg{er: err}
+		}
+		if conf.ID == "" {
+			return likeDoneMsg{liked: want}
+		}
+		var ok map[string]bool
+		if err := CallOnce(m.ctx, m.state, "confirm",
+			confirmParams{ID: conf.ID, Approve: true}, &ok); err != nil {
+			return likeDoneMsg{er: err}
+		}
+		var res map[string]any
+		if err := CallOnce(m.ctx, m.state, "like",
+			likeParams{SongID: id, ConfirmID: conf.ID, Liked: &want}, &res); err != nil {
+			return likeDoneMsg{er: err}
+		}
+		return likeDoneMsg{liked: want}
 	}
 }
 
 type likeDoneMsg struct {
-	er error
+	liked bool
+	er    error
 }
 
 // play starts the cursor row. On a provider list it replaces the queue with the
@@ -283,11 +311,14 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case statusMsg:
 		m.status.Backend, m.status.Track = msg.st.Backend, msg.st.Track
 		m.status.State, m.status.Volume = msg.st.State, msg.st.Volume
+		m.status.Position = msg.st.Position
 		m.status.Queue = msg.st.Queue
 		m.err = msg.er
-		if m.pendingLike != "" && msg.st.Track.ID != m.pendingTrack {
-			m.pendingLike, m.pendingTrack = "", 0
-			m.message = "歌曲已切换，喜欢确认已取消"
+		if id := msg.st.Track.ID; id != m.lyricsFor {
+			m.lyricsFor, m.lyrics = id, nil
+			if id > 0 {
+				return m, m.fetchLyrics(id)
+			}
 		}
 		return m, nil
 	case fullStatusMsg:
@@ -299,6 +330,15 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case queueMsg:
 		m.queue, m.err = msg.q, msg.er
+		return m, nil
+	case lyricsMsg:
+		if msg.id == m.lyricsFor {
+			if msg.er == nil {
+				m.lyrics = msg.lines
+			} else {
+				m.lyrics = nil
+			}
+		}
 		return m, nil
 	case listMsg:
 		if msg.er != nil {
@@ -337,30 +377,17 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.likedNow, m.likedKnown = msg.liked, true
 		}
 		return m, nil
-	case likeTicketMsg:
-		if msg.er != nil {
-			m.err = msg.er
-			return m, nil
-		}
-		var conf struct {
-			ID      string `json:"id"`
-			Summary string `json:"summary"`
-			Expires string `json:"expires"`
-		}
-		if err := json.Unmarshal(msg.raw, &conf); err != nil || conf.ID == "" {
-			m.message = "已提交喜欢"
-			return m, m.refreshLikeState()
-		}
-		m.pendingLike, m.pendingTrack = conf.ID, msg.track
-		m.message = fmt.Sprintf("喜欢《%s》？再按一次 l 确认（2 分钟内有效）", m.status.Track.Name)
-		return m, nil
 	case likeDoneMsg:
-		m.pendingLike, m.pendingTrack = "", 0
 		if msg.er != nil {
 			m.err = msg.er
 			return m, nil
 		}
-		m.message = "已喜欢"
+		m.likedNow, m.likedKnown = msg.liked, true
+		if msg.liked {
+			m.message = "已喜欢"
+		} else {
+			m.message = "已取消喜欢"
+		}
 		return m, m.refreshLikeState()
 	case tea.KeyMsg:
 		return m.key(msg)
@@ -416,7 +443,7 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.loadList(viewRoam)
 		}
 	case ActLike:
-		return m, m.likeOrConfirm()
+		return m, m.toggleLike()
 	case ActUp:
 		m.move(-1)
 	case ActDown:
@@ -506,7 +533,7 @@ func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		frac := (msg.X - l.volumeStart) * 100 / l.volumeWidth
 		return m, m.call("volume", volumeParams{Percent: clampVolume(frac)})
 	case ClickHeart:
-		return m, m.likeOrConfirm()
+		return m, m.toggleLike()
 	case ClickSearchBox:
 		m.setView(viewSearch)
 		m.searching = true
@@ -578,7 +605,7 @@ func (m *TUI) rowAt(y int) (int, bool) {
 func (m *TUI) listHeight() int {
 	// Four fixed rows above the list (now playing, meta, tabs, search), the
 	// control bar and the help line below it.
-	h := m.height - 6
+	h := m.height - 6 - m.lyricRows()
 	if h < 3 {
 		h = 3
 	}
@@ -589,11 +616,14 @@ func (m *TUI) listHeight() int {
 func (m *TUI) playing() bool { return m.status.State == player.StatePlaying }
 
 func (m *TUI) layout() layout {
-	l := layout{width: m.width, height: m.height, volumeStart: 8, volumeWidth: 12}
-	l.heartStart = lipgloss.Width(fmt.Sprintf("%s %s %s   %s   ", "⏮", "▶", "⏭", volumeBar(0)))
-	l.tabsRow = 2
-	l.searchRow = 3
-	l.listTop = 4
+	prefix := fmt.Sprintf("%s   %s   %s   ", "⏮", "▶", "⏭")
+	l := layout{width: m.width, height: m.height, volumeWidth: 12}
+	l.volumeStart = lipgloss.Width(prefix)
+	l.heartStart = l.volumeStart + l.volumeWidth + 3
+	rows := m.lyricRows()
+	l.tabsRow = 2 + rows
+	l.searchRow = l.tabsRow + 1
+	l.listTop = l.searchRow + 1
 	l.listHeight = m.listHeight()
 	l.controlRow = l.listTop + l.listHeight
 	return l
@@ -649,6 +679,22 @@ func (m *TUI) View() string {
 		m.status.Backend, m.status.Volume, len(m.queue.Tracks), accountLine(m.status),
 		heart(m.likedNow, m.likedKnown), len(m.liked), len(m.roam))))
 
+	// Lyric panel: previous / current / next line, driven by the player
+	// position. It appears by itself once lines are known and hides when a
+	// track has none, so the list keeps its full height otherwise.
+	if m.lyricRows() > 0 {
+		idx := lyricIndex(m.lyrics, m.status.Position)
+		line := func(i int) string {
+			if i < 0 || i >= len(m.lyrics) {
+				return ""
+			}
+			return clip(m.lyrics[i].Text, max(10, m.width-6))
+		}
+		fmt.Fprintf(&b, "%s\n", dimStyle.Render(line(idx-1)))
+		fmt.Fprintf(&b, "%s\n", activeStyle.Render(line(idx)))
+		fmt.Fprintf(&b, "%s\n", dimStyle.Render(line(idx+1)))
+	}
+
 	var tabs strings.Builder
 	for i := 0; i < viewCount; i++ {
 		tabs.WriteString(tab(i, i == m.view))
@@ -678,7 +724,7 @@ func (m *TUI) View() string {
 	if m.playing() {
 		playIcon = "⏸"
 	}
-	fmt.Fprintf(&b, "%s %s %s   %s   %s   %s\n",
+	fmt.Fprintf(&b, "%s   %s   %s   %s   %s   %s\n",
 		dimStyle.Render("⏮"), activeStyle.Render(playIcon), dimStyle.Render("⏭"),
 		volumeBar(m.status.Volume),
 		heart(m.likedNow, m.likedKnown),

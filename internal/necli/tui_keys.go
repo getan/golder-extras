@@ -140,9 +140,9 @@ func (l layout) hit(x, y int) clickTarget {
 		switch {
 		case x < 2:
 			return ClickPrev
-		case x < 4:
+		case x >= 4 && x < 6:
 			return ClickPlayPause
-		case x < 6:
+		case x >= 8 && x < 10:
 			return ClickNext
 		case x >= l.volumeStart && x < l.volumeStart+l.volumeWidth:
 			return ClickVolumeBar

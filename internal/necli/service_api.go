@@ -72,3 +72,8 @@ func (s *Service) Like(id int64, liked bool) error {
 func (s *Service) LikeState(id int64) (bool, error) {
 	return s.api.LikeState(id)
 }
+
+// Lyrics returns the timed lyric lines for one song.
+func (s *Service) Lyrics(id int64) ([]api.LyricLine, error) {
+	return s.api.Lyrics(id)
+}

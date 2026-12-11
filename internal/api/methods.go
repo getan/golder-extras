@@ -358,3 +358,22 @@ func (c *Client) LikeState(id int64) (bool, error) {
 	}
 	return false, nil
 }
+
+// Lyrics returns the timed lyric lines for one song. An empty result is a
+// normal answer: instrumentals and some catalog entries have no lyrics.
+func (c *Client) Lyrics(id int64) ([]LyricLine, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("song id is required")
+	}
+	s := &service.LyricService{ID: strconv.FormatInt(id, 10)}
+	code, body := s.Lyric()
+	var w struct {
+		LRC struct {
+			Lyric string `json:"lyric"`
+		} `json:"lrc"`
+	}
+	if err := check(code, body, "lyrics", &w); err != nil {
+		return nil, err
+	}
+	return parseLRC(w.LRC.Lyric), nil
+}

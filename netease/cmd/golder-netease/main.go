@@ -105,8 +105,8 @@ func run(args []string, out, errOut io.Writer) error {
 		if err := necli.CallOnce(ctx, state, "status", nil, &st); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "backend=%s state=%s logged_in=%v queue=%d\n",
-			st.Backend, st.State, st.Account.LoggedIn, st.Queue)
+		fmt.Fprintf(out, "backend=%s state=%s position=%.1fs logged_in=%v queue=%d\n",
+			st.Backend, st.State, st.Position, st.Account.LoggedIn, st.Queue)
 		return nil
 	case "stop":
 		return daemon.Stop(state)
@@ -134,10 +134,11 @@ transport = "stdio"
 command = %s
 args = ["mcp"]
 allowed_tools = [
-  "netease_status", "netease_search", "netease_playlists", "netease_playlist",
-  "netease_play", "netease_pause", "netease_resume", "netease_stop",
-  "netease_next", "netease_previous", "netease_seek", "netease_set_volume",
-  "netease_queue", "netease_like",
+  "netease_status", "netease_search", "netease_liked", "netease_roam",
+  "netease_lyrics", "netease_like_state", "netease_playlists",
+  "netease_playlist", "netease_play", "netease_pause", "netease_resume",
+  "netease_stop", "netease_next", "netease_previous", "netease_seek",
+  "netease_set_volume", "netease_queue", "netease_like",
 ]
 call_timeout = "60s"
 network = false
@@ -180,8 +181,9 @@ up and ui open a full-screen TUI in a real terminal. Four tabs: 1 喜欢
 (liked, loaded at startup), 2 漫游 (personal FM, r for a new batch),
 3 搜索, 4 队列. j/k or arrows move, enter or a click plays a row, space
 pauses, n/p switch tracks, / searches, tab cycles tabs, l or the heart
-likes the playing track (two presses, same gate as MCP). q quits and
-stops playback. Piped input and --no-tui keep the line interface.
+toggles the like on the playing track in one action. q quits and
+stops playback. While playing, the previous/current/next lyric line shows
+under the header. Piped input and --no-tui keep the line interface.
 
 Playback uses mpv when it is installed (pause, seek, track-end events) and
 falls back to the system player otherwise (play and stop only).`)

@@ -187,6 +187,12 @@ func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (a
 			return nil, err
 		}
 		return map[string]any{"song_id": p.ID, "liked": liked}, nil
+	case "lyrics":
+		var p idParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		return svc.Lyrics(p.ID)
 	case "confirmations":
 		out := d.Confirm.Pending()
 		if out == nil {
@@ -310,8 +316,16 @@ func (d Daemon) like(svc *Service, p likeParams) (any, error) {
 	if p.SongID == 0 {
 		return nil, fmt.Errorf("song id is required")
 	}
+	liked := true
+	if p.Liked != nil {
+		liked = *p.Liked
+	}
+	verb := "like"
+	if !liked {
+		verb = "unlike"
+	}
 	if p.ConfirmID == "" {
-		conf, err := d.Confirm.Request("like", p.SongID, fmt.Sprintf("like song %d", p.SongID))
+		conf, err := d.Confirm.Request(verb, p.SongID, fmt.Sprintf("%s song %d", verb, p.SongID))
 		if err != nil {
 			return nil, err
 		}
@@ -324,10 +338,10 @@ func (d Daemon) like(svc *Service, p likeParams) (any, error) {
 	if approved.Target != p.SongID {
 		return nil, fmt.Errorf("confirmation %s was for song %d", p.ConfirmID, approved.Target)
 	}
-	if err := svc.Like(approved.Target, true); err != nil {
+	if err := svc.Like(approved.Target, liked); err != nil {
 		return nil, err
 	}
-	return map[string]any{"song_id": approved.Target, "liked": true}, nil
+	return map[string]any{"song_id": approved.Target, "liked": liked}, nil
 }
 
 // --- parameter and result types (the wire shape) ---
@@ -376,6 +390,9 @@ type playListItem struct {
 type likeParams struct {
 	SongID    int64  `json:"song_id"`
 	ConfirmID string `json:"confirm_id,omitempty"`
+	// Liked is nil for a like (the MCP tool's semantics) and false for an
+	// unlike, which only the terminal UI asks for.
+	Liked *bool `json:"liked,omitempty"`
 }
 
 type confirmParams struct {
