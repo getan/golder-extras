@@ -304,7 +304,7 @@ func (m *TUI) play(i int) tea.Cmd {
 		items = append(items, playListItem{ID: s.ID, Name: s.Name,
 			Artist: strings.Join(s.Artists, " / ")})
 	}
-	return m.call("play_list", playListParams{Tracks: items, Start: i})
+	return m.call("play_list", playListParams{Tracks: items, Start: i, StartID: list[i].ID})
 }
 
 func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -470,6 +470,12 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cursor = m.len() - 1
 		m.clamp()
 	case ActSubmit:
+		// Enter on the row that is already playing is a pause toggle, which is
+		// what a person expects from a second Enter; a different row still
+		// starts that row.
+		if m.status.Track.ID != 0 && m.currentRowID() == m.status.Track.ID {
+			return m, m.togglePlay()
+		}
 		if cmd := m.play(m.cursor); cmd != nil {
 			return m, cmd
 		}
@@ -536,7 +542,10 @@ func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case ClickPrev:
 		return m, m.call("prev", nil)
 	case ClickVolumeBar:
-		frac := (msg.X - l.volumeStart) * 100 / l.volumeWidth
+		// volumeBar renders a bracket plus 10 cells; the hit box starts at the
+		// bracket, so a click on "[" is already 0% and one past the bar is not
+		// inside it.
+		frac := (msg.X - l.volumeStart) * 100 / max(1, l.volumeWidth-2)
 		return m, m.call("volume", volumeParams{Percent: clampVolume(frac)})
 	case ClickHeart:
 		return m, m.toggleLike()
@@ -655,18 +664,20 @@ func (m *TUI) setRepeat(mode RepeatMode) tea.Cmd {
 }
 
 func (m *TUI) layout() layout {
+	// Geometry comes from the same strings View renders, measured with the
+	// same width function: glyph widths (⏮, 🔁, CJK) differ between terminals,
+	// and a hard-coded column was exactly why buttons and the volume bar had
+	// dead or shifted hit boxes.
+	prev, play, next, repeat := m.controlLabels()
 	l := layout{width: m.width, height: m.height, volumeWidth: 12, heartStart: 0}
-	// Buttons carry visible labels and a gap between them, so the person can
-	// see what each one does and a click has an unambiguous target.
 	x := 0
-	l.prevStart, l.prevWidth = x, 6 // "⏮ 上一首"
+	l.prevStart, l.prevWidth = x, lipgloss.Width(prev)
 	x += l.prevWidth + 2
-	l.playStart, l.playWidth = x, 6 // "▶ 播放" or "⏸ 暂停"
+	l.playStart, l.playWidth = x, lipgloss.Width(play)
 	x += l.playWidth + 2
-	l.nextStart, l.nextWidth = x, 6 // "⏭ 下一首"
+	l.nextStart, l.nextWidth = x, lipgloss.Width(next)
 	x += l.nextWidth + 2
-	l.repeatWidth = 8 // "🔁 列表循环" is wider; keep a stable hit box
-	l.repeatStart = x
+	l.repeatStart, l.repeatWidth = x, lipgloss.Width(repeat)
 	x += l.repeatWidth + 2
 	l.volumeStart = x
 	l.heartStart = l.volumeStart + l.volumeWidth + 3
@@ -677,6 +688,43 @@ func (m *TUI) layout() layout {
 	l.listHeight = m.listHeight()
 	l.controlRow = l.listTop + l.listHeight
 	return l
+}
+
+// controlLabels is the one definition of the transport bar text. View renders
+// exactly these strings and layout measures exactly these strings, so a click
+// lands on what the person sees.
+func (m *TUI) controlLabels() (prev, play, next, repeat string) {
+	play = "▶ 播放"
+	switch {
+	case m.playing():
+		play = "⏸ 暂停"
+	case m.paused():
+		play = "▶ 继续"
+	}
+	icon := "🔁"
+	switch m.repeat {
+	case RepeatOne:
+		icon = "🔂"
+	case RepeatShuffle:
+		icon = "🔀"
+	}
+	return "⏮ 上一首", play, "⏭ 下一首", icon + " " + m.repeat.label()
+}
+
+// currentRowID is the track the cursor points at in the active view, or 0.
+// Enter uses it to tell "the row that is already playing" from "a new row".
+func (m *TUI) currentRowID() int64 {
+	if m.view == viewQueue {
+		if m.cursor < 0 || m.cursor >= len(m.queue.Tracks) {
+			return 0
+		}
+		return m.queue.Tracks[m.cursor].ID
+	}
+	list := m.list(m.view)
+	if m.cursor < 0 || m.cursor >= len(list) {
+		return 0
+	}
+	return list[m.cursor].ID
 }
 
 func clampVolume(v int) int {
@@ -778,28 +826,12 @@ func (m *TUI) View() string {
 		b.WriteString(m.renderRow(i, i == m.cursor) + "\n")
 	}
 
-	// Transport buttons carry words, not just glyphs: last round they sat
-	// together and a click on "next" was easy to miss. Each now has its own
-	// hit box and a gap.
-	playLabel := "▶ 播放"
-	switch {
-	case m.playing():
-		playLabel = "⏸ 暂停"
-	case m.paused():
-		playLabel = "▶ 继续"
-	}
-	loopIcon := "🔁"
-	if m.repeat == RepeatShuffle {
-		loopIcon = "🔀"
-	}
-	if m.repeat == RepeatOne {
-		loopIcon = "🔂"
-	}
+	prevLabel, playLabel, nextLabel, repeatLabel := m.controlLabels()
 	fmt.Fprintf(&b, "%s  %s  %s  %s  %s  %s  %s\n",
-		dimStyle.Render("⏮ 上一首"),
-		activeStyle.Render(fmt.Sprintf("%-6s", playLabel)),
-		dimStyle.Render("⏭ 下一首"),
-		activeStyle.Render(fmt.Sprintf("%s %s", loopIcon, m.repeat.label())),
+		dimStyle.Render(prevLabel),
+		activeStyle.Render(playLabel),
+		dimStyle.Render(nextLabel),
+		activeStyle.Render(repeatLabel),
 		volumeBar(m.status.Volume),
 		heart(m.likedNow, m.likedKnown),
 		dimStyle.Render("− / +"))

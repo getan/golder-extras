@@ -337,11 +337,27 @@ func (d Daemon) playList(ctx context.Context, svc *Service, p playListParams) (a
 		p.Start = 0
 	}
 	tracks := make([]player.Track, 0, len(p.Tracks))
+	start := p.Start
 	for _, it := range p.Tracks {
 		tracks = append(tracks, player.Track{ID: it.ID, Name: it.Name, Artist: it.Artist})
 	}
+	if p.StartID > 0 {
+		start = -1
+		for i, it := range p.Tracks {
+			if it.ID == p.StartID {
+				start = i
+				break
+			}
+		}
+		if start < 0 {
+			start = p.Start
+		}
+	}
+	if start < 0 || start >= len(tracks) {
+		start = 0
+	}
 	d.Queue.Replace(tracks)
-	t := d.Queue.Jump(p.Start)
+	t := d.Queue.Jump(start)
 	if t == nil {
 		return nil, fmt.Errorf("the list is empty")
 	}
@@ -454,6 +470,11 @@ type volumeParams struct {
 type playListParams struct {
 	Tracks []playListItem `json:"tracks"`
 	Start  int            `json:"start"`
+	// StartID is the clicked track's id. It is the authoritative anchor: the
+	// provider list the UI shows and the queue the daemon builds can differ
+	// (unplayable entries are dropped), so an index alone points at the wrong
+	// song. Start remains as a fallback for callers that only have an index.
+	StartID int64 `json:"start_id,omitempty"`
 }
 
 type playListItem struct {

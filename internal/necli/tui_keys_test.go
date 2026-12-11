@@ -61,11 +61,12 @@ func TestKeyAction(t *testing.T) {
 }
 
 func TestLayoutHit(t *testing.T) {
-	l := layout{width: 80, height: 30, tabsRow: 2, searchRow: 3,
-		listTop: 4, listHeight: 20, controlRow: 24,
-		prevStart: 0, prevWidth: 6, playStart: 8, playWidth: 6,
-		nextStart: 16, nextWidth: 6, repeatStart: 24, repeatWidth: 8,
-		volumeStart: 34, volumeWidth: 12, heartStart: 49}
+	// Use the real layout rather than hand-written columns: the control bar is
+	// measured from its rendered labels, and a hand-made layout is exactly how
+	// the test and the UI drifted apart before.
+	m := newTUI(nil, State{})
+	m.width, m.height = 100, 30
+	l := m.layout()
 	tests := []struct {
 		x, y int
 		want clickTarget
@@ -76,22 +77,17 @@ func TestLayoutHit(t *testing.T) {
 		{40, 2, ClickNone},
 		{0, 3, ClickSearchBox},
 		{0, 4, ClickList},
-		{79, 23, ClickList},
-		{0, 24, ClickPrev},
-		{5, 24, ClickPrev},
-		{8, 24, ClickPlayPause},
-		{13, 24, ClickPlayPause},
-		{14, 24, ClickNone},
-		{16, 24, ClickNext},
-		{24, 24, ClickRepeat},
-		{31, 24, ClickRepeat},
-		{32, 24, ClickNone},
-		{34, 24, ClickVolumeBar},
-		{45, 24, ClickVolumeBar},
-		{49, 24, ClickHeart},
-		{6, 24, ClickNone},
-		{0, 23, ClickList},
-		{0, 26, ClickNone},
+		{l.prevStart, l.controlRow, ClickPrev},
+		{l.prevStart + l.prevWidth - 1, l.controlRow, ClickPrev},
+		{l.playStart, l.controlRow, ClickPlayPause},
+		{l.playStart + l.playWidth - 1, l.controlRow, ClickPlayPause},
+		{l.nextStart, l.controlRow, ClickNext},
+		{l.repeatStart, l.controlRow, ClickRepeat},
+		{l.volumeStart, l.controlRow, ClickVolumeBar},
+		{l.volumeStart + l.volumeWidth - 1, l.controlRow, ClickVolumeBar},
+		{l.heartStart, l.controlRow, ClickHeart},
+		{l.prevStart + l.prevWidth + 1, l.controlRow, ClickNone},
+		{l.volumeStart + l.volumeWidth, l.controlRow, ClickNone},
 	}
 	for _, tt := range tests {
 		if got := l.hit(tt.x, tt.y); got != tt.want {
@@ -112,8 +108,24 @@ func TestLyricLayoutAndIndex(t *testing.T) {
 	if l.listTop+l.listHeight != l.controlRow {
 		t.Fatalf("list ends at %d, control is %d", l.listTop+l.listHeight, l.controlRow)
 	}
-	if l.volumeStart != 34 || l.heartStart != 49 {
-		t.Fatalf("control geometry: volume=%d heart=%d", l.volumeStart, l.heartStart)
+	// Assert the relationships the bar promises, not fixed columns: the labels
+	// are measured from their rendered text, so absolute values move with the
+	// words and the repeat mode.
+	if !(l.prevStart < l.playStart && l.playStart < l.nextStart &&
+		l.nextStart < l.repeatStart && l.repeatStart < l.volumeStart &&
+		l.volumeStart < l.heartStart) {
+		t.Fatalf("control order broken: prev=%d play=%d next=%d repeat=%d volume=%d heart=%d",
+			l.prevStart, l.playStart, l.nextStart, l.repeatStart, l.volumeStart, l.heartStart)
+	}
+	for _, gap := range []struct{ end, next int }{
+		{l.prevStart + l.prevWidth, l.playStart},
+		{l.playStart + l.playWidth, l.nextStart},
+		{l.nextStart + l.nextWidth, l.repeatStart},
+		{l.repeatStart + l.repeatWidth, l.volumeStart},
+	} {
+		if gap.next-gap.end != 2 {
+			t.Fatalf("buttons should have a 2-cell gap, got %d", gap.next-gap.end)
+		}
 	}
 	if got := lyricIndex(m.lyrics, 5); got != 1 {
 		t.Fatalf("lyricIndex(5) = %d, want 1", got)
