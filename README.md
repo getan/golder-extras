@@ -53,9 +53,10 @@ Golder build. Keeping them here means:
 - The adapter is started by Golder as an ordinary MCP stdio server, so Golder's
   existing approval, fingerprint and timeout rules apply unchanged.
 
-The terminal UI is a client of the same daemon. Closing the UI does not stop
-playback or drop the Telegram session; the daemon keeps running until you stop
-it. Starting the program again attaches to the running instance.
+The terminal UI is a client of the same daemon. Quitting the NetEase TUI stops
+playback (the daemon keeps running); closing the Telegram UI does not drop its
+session. The daemon keeps running until you stop it, and starting the program
+again attaches to the running instance.
 
 ## Install
 

@@ -125,6 +125,14 @@ func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (a
 			return nil, err
 		}
 		return svc.Status(ctx)
+	case "shutdown":
+		if err := d.Player.Stop(ctx); err != nil {
+			return nil, err
+		}
+		if d.Shutdown != nil {
+			d.Shutdown()
+		}
+		return map[string]bool{"ok": true}, nil
 	case "next":
 		return d.step(ctx, svc, +1)
 	case "prev":

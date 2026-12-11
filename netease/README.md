@@ -53,10 +53,12 @@ j/k, ↑/↓        move              enter        play selected
 space           pause/resume      n / p        next / previous track
 + / -           volume ±5         /            search
 l               like now playing  r            new 漫游 batch
-q               quit
+q               quit and stop playback
 ```
 
-The first tab is **我喜欢的音乐**, loaded at startup. The second is **漫游**
+The header shows the signed-in account (nickname and uid). The first tab is
+**我喜欢的音乐**, loaded at startup from the account's like-id list — the
+playlist whose id equals the uid is *not* it and is not used. The second is **漫游**
 (personal FM), fetched when the tab is first opened and again on `r` — each
 batch is new. Search and the play queue are the other two tabs.
 
@@ -70,10 +72,12 @@ agent over MCP, or one that ended on its own, shows up without a keypress.
 Piped input, a non-TTY, or `--no-tui` keeps the line interface below; scripts
 and tests use it unchanged.
 
-`l` follows the same confirmation gate as the MCP tool: the first press only
-registers a ticket and shows a prompt, and the second press consumes it and
-writes the like. The header heart shows `♥` liked, `♡` not liked, and `♡` also
-when the state could not be checked.
+`l`, or a click on the heart in the control bar, follows the same confirmation
+gate as the MCP tool: the first press only registers a ticket and shows a
+prompt, and the second press consumes it and writes the like. The heart shows
+`♥` liked, `♡` not liked, and `♡` also when the state could not be checked.
+Quitting the TUI (`q` or Ctrl+C) stops playback and shuts the daemon down, so
+no mpv process is left behind. The next `up` starts a fresh daemon.
 
 ## UI commands (--no-tui)
 

@@ -171,7 +171,7 @@ func (m *TUI) loadList(view int) tea.Cmd {
 		var err error
 		switch view {
 		case viewLiked:
-			err = CallOnce(m.ctx, m.state, "liked", searchParams{Limit: 300}, &songs)
+			err = CallOnce(m.ctx, m.state, "liked", searchParams{Limit: 500}, &songs)
 		case viewRoam:
 			err = CallOnce(m.ctx, m.state, "roam", searchParams{Limit: 60}, &songs)
 		}
@@ -218,6 +218,20 @@ func (m *TUI) likeCurrent() tea.Cmd {
 		err := CallOnce(m.ctx, m.state, "like_current", likeParams{SongID: id}, &out)
 		return likeTicketMsg{raw: out, er: err, track: id}
 	}
+}
+
+// likeOrConfirm is the single path behind both the l key and a heart click:
+// the first press requests a ticket, the second consumes it. That is the same
+// gate the MCP tool goes through; an agent cannot press keys in this terminal.
+func (m *TUI) likeOrConfirm() tea.Cmd {
+	if m.status.Track.ID == 0 {
+		m.message = "没有在播放的歌曲"
+		return nil
+	}
+	if m.pendingLike != "" && m.pendingTrack == m.status.Track.ID {
+		return m.confirmLike(m.pendingLike, m.pendingTrack)
+	}
+	return m.likeCurrent()
 }
 
 type likeTicketMsg struct {
@@ -380,6 +394,11 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch keyAction(msg) {
 	case ActQuit:
+		// Closing the UI must not leave audio (or an idle mpv) behind a closed
+		// window. shutdown stops the player and asks the daemon to return, so
+		// its mpv child process exits too.
+		var st Status
+		_ = CallOnce(m.ctx, m.state, "shutdown", nil, &st)
 		return m, tea.Quit
 	case ActView1:
 		return m, m.openView(viewLiked)
@@ -397,17 +416,7 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.loadList(viewRoam)
 		}
 	case ActLike:
-		// Liking needs a human decision: the first call only registers a
-		// ticket, and the person confirms it in this terminal. That is the
-		// same gate the MCP tool goes through.
-		if m.status.Track.ID == 0 {
-			m.message = "没有在播放的歌曲"
-			return m, nil
-		}
-		if m.pendingLike != "" && m.pendingTrack == m.status.Track.ID {
-			return m, m.confirmLike(m.pendingLike, m.pendingTrack)
-		}
-		return m, m.likeCurrent()
+		return m, m.likeOrConfirm()
 	case ActUp:
 		m.move(-1)
 	case ActDown:
@@ -496,6 +505,8 @@ func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case ClickVolumeBar:
 		frac := (msg.X - l.volumeStart) * 100 / l.volumeWidth
 		return m, m.call("volume", volumeParams{Percent: clampVolume(frac)})
+	case ClickHeart:
+		return m, m.likeOrConfirm()
 	case ClickSearchBox:
 		m.setView(viewSearch)
 		m.searching = true
@@ -579,6 +590,7 @@ func (m *TUI) playing() bool { return m.status.State == player.StatePlaying }
 
 func (m *TUI) layout() layout {
 	l := layout{width: m.width, height: m.height, volumeStart: 8, volumeWidth: 12}
+	l.heartStart = lipgloss.Width(fmt.Sprintf("%s %s %s   %s   ", "⏮", "▶", "⏭", volumeBar(0)))
 	l.tabsRow = 2
 	l.searchRow = 3
 	l.listTop = 4
@@ -666,12 +678,13 @@ func (m *TUI) View() string {
 	if m.playing() {
 		playIcon = "⏸"
 	}
-	fmt.Fprintf(&b, "%s %s %s   %s   %s\n",
+	fmt.Fprintf(&b, "%s %s %s   %s   %s   %s\n",
 		dimStyle.Render("⏮"), activeStyle.Render(playIcon), dimStyle.Render("⏭"),
 		volumeBar(m.status.Volume),
+		heart(m.likedNow, m.likedKnown),
 		dimStyle.Render("− / +"))
 
-	msg := "1-4/tab 切换 · j/k 移动 · enter 播放 · space 暂停 · n/p 切歌 · l 喜欢 · r 重新漫游 · / 搜索 · q 退出"
+	msg := "1-4/tab 切换 · j/k 移动 · enter 播放 · space 暂停 · n/p 切歌 · l/点♥ 喜欢 · r 重新漫游 · / 搜索 · q 退出并停止"
 	if m.err != nil {
 		msg = errStyle.Render("错误: " + m.err.Error())
 	} else if m.message != "" {
@@ -708,10 +721,19 @@ func (m *TUI) renderRow(i int, selected bool) string {
 }
 
 func accountLine(st Status) string {
-	if st.Account.LoggedIn {
-		return "logged in"
+	if !st.Account.LoggedIn {
+		return "未登录"
 	}
-	return "not logged in"
+	if st.Account.Nickname != "" && st.Account.UserID > 0 {
+		return fmt.Sprintf("%s (%d)", st.Account.Nickname, st.Account.UserID)
+	}
+	if st.Account.Nickname != "" {
+		return st.Account.Nickname
+	}
+	if st.Account.UserID > 0 {
+		return fmt.Sprintf("uid %d", st.Account.UserID)
+	}
+	return "logged in"
 }
 
 // heart shows the like state of the current track; unknown is drawn as a

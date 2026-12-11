@@ -90,11 +90,14 @@ func run(args []string, out, errOut io.Writer) error {
 		defer logFile.Close()
 		logf := func(format string, a ...any) { fmt.Fprintf(logFile, format+"\n", a...) }
 		fmt.Fprintln(out, "golder-netease daemon serving", state.Socket)
+		runCtx, shutdown := context.WithCancel(ctx)
+		defer shutdown()
 		return necli.Daemon{
-			State: state,
-			API:   api.New(state.Dir),
-			Queue: necli.NewQueue(),
-		}.Run(ctx, logf)
+			State:    state,
+			API:      api.New(state.Dir),
+			Queue:    necli.NewQueue(),
+			Shutdown: shutdown,
+		}.Run(runCtx, logf)
 	case "mcp":
 		return necli.NewMCPServer(state).Run(ctx, &mcp.StdioTransport{})
 	case "status":
@@ -176,8 +179,9 @@ func usage(out io.Writer) {
 up and ui open a full-screen TUI in a real terminal. Four tabs: 1 喜欢
 (liked, loaded at startup), 2 漫游 (personal FM, r for a new batch),
 3 搜索, 4 队列. j/k or arrows move, enter or a click plays a row, space
-pauses, n/p switch tracks, / searches, tab cycles tabs. Piped input and
---no-tui keep the line interface.
+pauses, n/p switch tracks, / searches, tab cycles tabs, l or the heart
+likes the playing track (two presses, same gate as MCP). q quits and
+stops playback. Piped input and --no-tui keep the line interface.
 
 Playback uses mpv when it is installed (pause, seek, track-end events) and
 falls back to the system player otherwise (play and stop only).`)

@@ -62,7 +62,8 @@ func TestKeyAction(t *testing.T) {
 
 func TestLayoutHit(t *testing.T) {
 	l := layout{width: 80, height: 30, tabsRow: 2, searchRow: 3,
-		listTop: 4, listHeight: 20, controlRow: 24, volumeStart: 8, volumeWidth: 12}
+		listTop: 4, listHeight: 20, controlRow: 24, volumeStart: 8, volumeWidth: 12,
+		heartStart: 23}
 	tests := []struct {
 		x, y int
 		want clickTarget
@@ -79,6 +80,8 @@ func TestLayoutHit(t *testing.T) {
 		{4, 24, ClickNext},
 		{8, 24, ClickVolumeBar},
 		{19, 24, ClickVolumeBar},
+		{23, 24, ClickHeart},
+		{24, 24, ClickNone},
 		{20, 24, ClickNone},
 		{0, 23, ClickList},
 		{0, 26, ClickNone},

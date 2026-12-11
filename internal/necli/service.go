@@ -19,6 +19,10 @@ type Daemon struct {
 	Player  player.Player
 	Confirm *Confirmer
 	Queue   *Queue
+	// Shutdown asks the serving loop to return after the current request.
+	// It is how the TUI's quit closes the daemon (and with it mpv) rather
+	// than leaving a player process behind a closed window.
+	Shutdown func()
 }
 
 // Service implements the methods the UI and the MCP adapter call.
