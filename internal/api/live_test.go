@@ -66,6 +66,11 @@ func TestLiveLiked(t *testing.T) {
 		t.Fatal("no liked songs")
 	}
 	t.Logf("liked: %d songs, first %d %q by %v", len(songs), songs[0].ID, songs[0].Name, songs[0].Artists)
+	all, err := c.LikedSongs(500)
+	if err != nil {
+		t.Fatalf("liked (full): %v", err)
+	}
+	t.Logf("liked (full load): %d songs", len(all))
 }
 
 func TestLiveRoam(t *testing.T) {

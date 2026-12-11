@@ -198,12 +198,15 @@ func (c *Client) Account() Account {
 	return out
 }
 
-// LikedSongs returns the account's "我喜欢的音乐" playlist, which the provider
-// models as the playlist whose id equals the user id. The like-id list is the
-// fallback: some accounts answer an empty playlist but keep the id list.
+// LikedSongs returns the account's "我喜欢的音乐".
+//
+// It uses the provider's like-id list, not the playlist whose id equals the
+// user id: that id is not reserved. On the account this was diagnosed with,
+// playlist(uid) was an old 每日歌曲推荐 with 19 tracks, while the like list had
+// 426 entries — the wrong list, presented as the right one.
 func (c *Client) LikedSongs(limit int) ([]Song, error) {
 	if limit <= 0 || limit > 1000 {
-		limit = 200
+		limit = 500
 	}
 	acct := c.Account()
 	if acct.Error != "" {
@@ -212,16 +215,23 @@ func (c *Client) LikedSongs(limit int) ([]Song, error) {
 	if !acct.LoggedIn || acct.UserID <= 0 {
 		return nil, fmt.Errorf("liked songs: not logged in")
 	}
-	if _, tracks, err := c.Playlist(acct.UserID); err == nil && len(tracks) > 0 {
-		if len(tracks) > limit {
-			tracks = tracks[:limit]
-		}
-		return tracks, nil
+	ids, err := c.likeIDs(acct.UserID)
+	if err != nil {
+		return nil, err
 	}
-	return c.likedByIDList(acct.UserID, limit)
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("liked songs: the account has no liked songs")
+	}
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+	return c.Songs(ids)
 }
 
-func (c *Client) likedByIDList(uid int64, limit int) ([]Song, error) {
+// likeIDs is the authoritative "我喜欢的音乐" membership: the provider's own
+// like-id list. The playlist shaped like it is a derived view that can be
+// truncated, so it is not used for the id set.
+func (c *Client) likeIDs(uid int64) ([]int64, error) {
 	s := &service.LikeListService{UID: strconv.FormatInt(uid, 10)}
 	code, body := s.LikeList()
 	var w struct {
@@ -235,43 +245,45 @@ func (c *Client) likedByIDList(uid int64, limit int) ([]Song, error) {
 	if len(ids) == 0 {
 		ids = w.Data
 	}
-	if len(ids) == 0 {
-		return nil, fmt.Errorf("liked songs: the account has no liked songs")
-	}
-	if len(ids) > limit {
-		ids = ids[:limit]
-	}
-	return c.Songs(ids)
+	return ids, nil
 }
 
-// Songs returns metadata for a batch of ids in one request.
+// Songs returns metadata for a batch of ids, chunked so one very large liked
+// list does not become one oversized request.
 func (c *Client) Songs(ids []int64) ([]Song, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	parts := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if id > 0 {
-			parts = append(parts, strconv.FormatInt(id, 10))
+	out := make([]Song, 0, len(ids))
+	const chunk = 200
+	for start := 0; start < len(ids); start += chunk {
+		end := start + chunk
+		if end > len(ids) {
+			end = len(ids)
 		}
-	}
-	if len(parts) == 0 {
-		return nil, nil
-	}
-	s := &service.SongDetailService{Ids: strings.Join(parts, ",")}
-	code, body := s.SongDetail()
-	var w wireSongDetail
-	if err := check(code, body, "song detail", &w); err != nil {
-		return nil, err
-	}
-	out := make([]Song, 0, len(w.Songs))
-	for _, s0 := range w.Songs {
-		song := Song{ID: s0.ID, Name: s0.Name, Album: s0.AL.Name,
-			Duration: s0.DT, PicURL: s0.AL.PicURL}
-		for _, a := range s0.AR {
-			song.Artists = append(song.Artists, a.Name)
+		parts := make([]string, 0, end-start)
+		for _, id := range ids[start:end] {
+			if id > 0 {
+				parts = append(parts, strconv.FormatInt(id, 10))
+			}
 		}
-		out = append(out, song)
+		if len(parts) == 0 {
+			continue
+		}
+		s := &service.SongDetailService{Ids: strings.Join(parts, ",")}
+		code, body := s.SongDetail()
+		var w wireSongDetail
+		if err := check(code, body, "song detail", &w); err != nil {
+			return nil, err
+		}
+		for _, s0 := range w.Songs {
+			song := Song{ID: s0.ID, Name: s0.Name, Album: s0.AL.Name,
+				Duration: s0.DT, PicURL: s0.AL.PicURL}
+			for _, a := range s0.AR {
+				song.Artists = append(song.Artists, a.Name)
+			}
+			out = append(out, song)
+		}
 	}
 	return out, nil
 }
