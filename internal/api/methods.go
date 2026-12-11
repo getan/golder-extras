@@ -130,7 +130,10 @@ func (c *Client) Song(id int64) (Song, error) {
 	if id <= 0 {
 		return Song{}, fmt.Errorf("song id is required")
 	}
-	s := &service.SongDetailService{Ids: "[" + strconv.FormatInt(id, 10) + "]"}
+	// Ids is a bare comma-separated list. SongDetailService wraps it itself,
+	// building ids=[...] and c=[{"id":"..."}]; passing "[496869422]" here
+	// produced [[496869422]] and the server answered 400 参数错误.
+	s := &service.SongDetailService{Ids: strconv.FormatInt(id, 10)}
 	code, body := s.SongDetail()
 	var w wireSongDetail
 	if err := check(code, body, "song detail", &w); err != nil {

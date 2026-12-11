@@ -24,3 +24,17 @@ func TestLiveSearch(t *testing.T) {
 		t.Fatalf("parsed song has no identity: %+v", songs[0])
 	}
 }
+
+// TestLiveSong guards the detail request format: SongDetailService already
+// wraps the id list in brackets, so passing "[id]" produced a 400 参数错误.
+func TestLiveSong(t *testing.T) {
+	c := New(t.TempDir())
+	song, err := c.Song(496869422) // 打上花火
+	if err != nil {
+		t.Fatalf("song detail: %v", err)
+	}
+	if song.ID != 496869422 || song.Name == "" {
+		t.Fatalf("unexpected song: %+v", song)
+	}
+	t.Logf("song: %d %q by %v", song.ID, song.Name, song.Artists)
+}
