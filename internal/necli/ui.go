@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // RunUI is the interactive terminal client. It attaches to the daemon and never
@@ -33,50 +34,73 @@ func RunUI(ctx context.Context, state State, in io.Reader, out io.Writer) error 
 		if !sc.Scan() {
 			return sc.Err()
 		}
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		cmd, arg := parseCommand(sc.Text())
+		if cmd == "" {
 			continue
 		}
-		switch {
-		case line == "/quit" || line == "/q" || line == "quit":
+		switch cmd {
+		case "/quit", "/q", "quit":
 			return nil
-		case line == "/help":
+		case "/help":
 			printHelp(out)
-		case line == "/status":
+		case "/status":
 			showStatus(ctx, state, out)
-		case strings.HasPrefix(line, "/search "):
-			search(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/search ")))
-		case strings.HasPrefix(line, "/playlist "):
-			showPlaylist(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/playlist ")))
-		case strings.HasPrefix(line, "/play "):
-			act(ctx, state, out, "play_song", idParams{ID: int64(atoi(strings.TrimSpace(strings.TrimPrefix(line, "/play "))))})
-		case strings.HasPrefix(line, "/playlist-play "):
-			act(ctx, state, out, "play_playlist", idParams{ID: int64(atoi(strings.TrimSpace(strings.TrimPrefix(line, "/playlist-play "))))})
-		case line == "/pause":
+		case "/search":
+			search(ctx, state, out, arg)
+		case "/playlist":
+			showPlaylist(ctx, state, out, arg)
+		case "/play":
+			id := int64(atoi(arg))
+			if id == 0 {
+				fmt.Fprintln(out, "usage: /play <song-id>")
+				continue
+			}
+			act(ctx, state, out, "play_song", idParams{ID: id})
+		case "/playlist-play":
+			id := int64(atoi(arg))
+			if id == 0 {
+				fmt.Fprintln(out, "usage: /playlist-play <id>")
+				continue
+			}
+			act(ctx, state, out, "play_playlist", idParams{ID: id})
+		case "/pause":
 			act(ctx, state, out, "pause", nil)
-		case line == "/resume":
+		case "/resume":
 			act(ctx, state, out, "resume", nil)
-		case line == "/stop":
+		case "/stop":
 			act(ctx, state, out, "stop", nil)
-		case line == "/next":
+		case "/next":
 			act(ctx, state, out, "next", nil)
-		case line == "/prev":
+		case "/prev":
 			act(ctx, state, out, "prev", nil)
-		case strings.HasPrefix(line, "/seek "):
-			secs, _ := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "/seek ")), 64)
+		case "/seek":
+			if arg == "" {
+				fmt.Fprintln(out, "usage: /seek <seconds>")
+				continue
+			}
+			secs, _ := strconv.ParseFloat(arg, 64)
 			act(ctx, state, out, "seek", seekParams{Seconds: secs})
-		case strings.HasPrefix(line, "/volume "):
-			act(ctx, state, out, "volume", volumeParams{Percent: atoi(strings.TrimSpace(strings.TrimPrefix(line, "/volume ")))})
-		case line == "/queue":
+		case "/volume":
+			if arg == "" {
+				fmt.Fprintln(out, "usage: /volume <0-100>")
+				continue
+			}
+			act(ctx, state, out, "volume", volumeParams{Percent: atoi(arg)})
+		case "/queue":
 			showQueue(ctx, state, out)
-		case line == "/pending":
+		case "/pending":
 			showPending(ctx, state, out)
-		case strings.HasPrefix(line, "/approve "):
-			answer(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/approve ")), true)
-		case strings.HasPrefix(line, "/deny "):
-			answer(ctx, state, out, strings.TrimSpace(strings.TrimPrefix(line, "/deny ")), false)
-		case strings.HasPrefix(line, "/like "):
-			act(ctx, state, out, "like", likeParams{SongID: int64(atoi(strings.TrimSpace(strings.TrimPrefix(line, "/like "))))})
+		case "/approve":
+			answer(ctx, state, out, arg, true)
+		case "/deny":
+			answer(ctx, state, out, arg, false)
+		case "/like":
+			id := int64(atoi(arg))
+			if id == 0 {
+				fmt.Fprintln(out, "usage: /like <song-id>")
+				continue
+			}
+			act(ctx, state, out, "like", likeParams{SongID: id})
 		default:
 			fmt.Fprintln(out, "unknown command; use /help")
 		}
@@ -225,6 +249,64 @@ func act(ctx context.Context, state State, out io.Writer, method string, params 
 func atoi(s string) int {
 	n, _ := strconv.Atoi(strings.TrimSpace(s))
 	return n
+}
+
+// parseCommand reads one terminal line as a command word plus its argument.
+//
+// Matching uses the command word alone, never the space after it: `/pause`,
+// `/pause ` and `  /pause  ` are one command. Argument commands take whatever
+// follows the first run of space, so `/search 打上 花火` keeps the inner space.
+func parseCommand(raw string) (cmd, arg string) {
+	line := normalizeLine(raw)
+	if line == "" {
+		return "", ""
+	}
+	if i := strings.IndexFunc(line, unicode.IsSpace); i >= 0 {
+		return line[:i], strings.TrimSpace(line[i:])
+	}
+	return line, ""
+}
+
+// normalizeLine removes what the layer between a person and this parser adds:
+// ANSI escapes from a bracketed paste, zero-width characters (some input
+// methods emit them), and a full-width solidus, which a Chinese input method
+// produces for the same key as "/". Without the fold, `／pause` is a
+// perfectly typed command that the parser calls unknown.
+func normalizeLine(s string) string {
+	s = stripANSI(s)
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\ufeff': // zero-width space/joiners, BOM
+			return -1
+		case '\uff0f': // ／
+			return '/'
+		}
+		return r
+	}, s)
+	return strings.TrimSpace(s)
+}
+
+// stripANSI drops CSI escape sequences (ESC [ ... final byte), which are what
+// a bracketed paste or a line-editing prompt leaves in otherwise plain input.
+func stripANSI(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';') {
+				j++
+			}
+			if j < len(s) {
+				j++ // the final byte that ends the sequence
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
 
 func clip(s string, n int) string {
