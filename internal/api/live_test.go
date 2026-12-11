@@ -8,7 +8,10 @@
 // Run with: go test -tags=live ./internal/api -run TestLiveSearch -v
 package api
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestLiveSearch(t *testing.T) {
 	c := New(t.TempDir())
@@ -37,4 +40,45 @@ func TestLiveSong(t *testing.T) {
 		t.Fatalf("unexpected song: %+v", song)
 	}
 	t.Logf("song: %d %q by %v", song.ID, song.Name, song.Artists)
+}
+
+// liveStateDir is the real state directory when a live login check is wanted.
+// It is opt-in because CI has no account; a missing value skips the test.
+func liveStateDir(t *testing.T) string {
+	t.Helper()
+	dir := os.Getenv("NETEASE_LIVE_STATE")
+	if dir == "" {
+		t.Skip("set NETEASE_LIVE_STATE to the signed-in state directory")
+	}
+	return dir
+}
+
+func TestLiveLiked(t *testing.T) {
+	c := New(liveStateDir(t))
+	if err := c.Load(); err != nil {
+		t.Fatalf("load cookies: %v", err)
+	}
+	songs, err := c.LikedSongs(10)
+	if err != nil {
+		t.Fatalf("liked: %v", err)
+	}
+	if len(songs) == 0 {
+		t.Fatal("no liked songs")
+	}
+	t.Logf("liked: %d songs, first %d %q by %v", len(songs), songs[0].ID, songs[0].Name, songs[0].Artists)
+}
+
+func TestLiveRoam(t *testing.T) {
+	c := New(liveStateDir(t))
+	if err := c.Load(); err != nil {
+		t.Fatalf("load cookies: %v", err)
+	}
+	songs, err := c.Roam(10)
+	if err != nil {
+		t.Fatalf("roam: %v", err)
+	}
+	if len(songs) == 0 {
+		t.Fatal("no roam songs")
+	}
+	t.Logf("roam: %d songs, first %d %q by %v", len(songs), songs[0].ID, songs[0].Name, songs[0].Artists)
 }

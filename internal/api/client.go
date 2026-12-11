@@ -29,10 +29,15 @@ func New(stateDir string) *Client {
 func (c *Client) cookiePath() string { return filepath.Join(c.stateDir, "cookies.json") }
 
 // Load restores a saved jar. A missing file is not an error: it means "not
-// logged in", which the caller reports as such.
+// logged in", which the caller reports as such. A file that exists but cannot
+// be read (permissions, I/O) is an error: silently treating it as "no login"
+// sends the person to a QR scan when the real problem is a chmod.
 func (c *Client) Load() error {
 	b, err := os.ReadFile(c.cookiePath())
 	if err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("read cookie jar: %w", err)
+		}
 		return nil
 	}
 	var saved []*http.Cookie

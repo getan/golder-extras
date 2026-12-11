@@ -33,6 +33,16 @@ func (s *Service) Playlist(id int64) (playlistDetail, error) {
 	return playlistDetail{Playlist: p, Tracks: tracks}, nil
 }
 
+// Liked returns 我喜欢的音乐 for the signed-in account.
+func (s *Service) Liked(limit int) ([]api.Song, error) {
+	return s.api.LikedSongs(limit)
+}
+
+// Roam returns a personal-FM batch (漫游).
+func (s *Service) Roam(limit int) ([]api.Song, error) {
+	return s.api.Roam(limit)
+}
+
 // playlistDetail is the wire shape of one playlist and its tracks.
 type playlistDetail struct {
 	Playlist api.Playlist `json:"playlist"`
@@ -56,4 +66,9 @@ func (s *Service) Like(id int64, liked bool) error {
 		return fmt.Errorf("like song %d: server returned %v: %s", id, code, msg)
 	}
 	return nil
+}
+
+// LikeState reports whether the account has liked a song.
+func (s *Service) LikeState(id int64) (bool, error) {
+	return s.api.LikeState(id)
 }

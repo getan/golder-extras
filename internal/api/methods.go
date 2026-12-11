@@ -197,3 +197,152 @@ func (c *Client) Account() Account {
 	}
 	return out
 }
+
+// LikedSongs returns the account's "我喜欢的音乐" playlist, which the provider
+// models as the playlist whose id equals the user id. The like-id list is the
+// fallback: some accounts answer an empty playlist but keep the id list.
+func (c *Client) LikedSongs(limit int) ([]Song, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	acct := c.Account()
+	if acct.Error != "" {
+		return nil, fmt.Errorf("liked songs: %s", acct.Error)
+	}
+	if !acct.LoggedIn || acct.UserID <= 0 {
+		return nil, fmt.Errorf("liked songs: not logged in")
+	}
+	if _, tracks, err := c.Playlist(acct.UserID); err == nil && len(tracks) > 0 {
+		if len(tracks) > limit {
+			tracks = tracks[:limit]
+		}
+		return tracks, nil
+	}
+	return c.likedByIDList(acct.UserID, limit)
+}
+
+func (c *Client) likedByIDList(uid int64, limit int) ([]Song, error) {
+	s := &service.LikeListService{UID: strconv.FormatInt(uid, 10)}
+	code, body := s.LikeList()
+	var w struct {
+		IDs  []int64 `json:"ids"`
+		Data []int64 `json:"data"`
+	}
+	if err := check(code, body, "liked list", &w); err != nil {
+		return nil, err
+	}
+	ids := w.IDs
+	if len(ids) == 0 {
+		ids = w.Data
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("liked songs: the account has no liked songs")
+	}
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+	return c.Songs(ids)
+}
+
+// Songs returns metadata for a batch of ids in one request.
+func (c *Client) Songs(ids []int64) ([]Song, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id > 0 {
+			parts = append(parts, strconv.FormatInt(id, 10))
+		}
+	}
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	s := &service.SongDetailService{Ids: strings.Join(parts, ",")}
+	code, body := s.SongDetail()
+	var w wireSongDetail
+	if err := check(code, body, "song detail", &w); err != nil {
+		return nil, err
+	}
+	out := make([]Song, 0, len(w.Songs))
+	for _, s0 := range w.Songs {
+		song := Song{ID: s0.ID, Name: s0.Name, Album: s0.AL.Name,
+			Duration: s0.DT, PicURL: s0.AL.PicURL}
+		for _, a := range s0.AR {
+			song.Artists = append(song.Artists, a.Name)
+		}
+		out = append(out, song)
+	}
+	return out, nil
+}
+
+// Roam returns a batch of personal-FM recommendations: the "漫游" surface.
+// The response mixes the newer ar/al/dt field names with the older
+// artists/album/duration ones, so both are accepted.
+func (c *Client) Roam(limit int) ([]Song, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	s := &service.PersonalFmService{}
+	code, body := s.PersonalFm()
+	var w wirePersonalFM
+	if err := check(code, body, "roam", &w); err != nil {
+		return nil, err
+	}
+	out := make([]Song, 0, len(w.Data))
+	for _, d := range w.Data {
+		song := Song{ID: d.ID, Name: d.Name, Duration: d.Duration}
+		if song.Duration == 0 {
+			song.Duration = d.DT
+		}
+		song.Album = d.Album.Name
+		if song.Album == "" {
+			song.Album = d.AL.Name
+		}
+		song.PicURL = d.Album.PicURL
+		if song.PicURL == "" {
+			song.PicURL = d.AL.PicURL
+		}
+		for _, a := range d.Artists {
+			song.Artists = append(song.Artists, a.Name)
+		}
+		if len(song.Artists) == 0 {
+			for _, a := range d.AR {
+				song.Artists = append(song.Artists, a.Name)
+			}
+		}
+		if song.ID > 0 {
+			out = append(out, song)
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// LikeState reports whether the account has liked this song. A failure is not
+// fatal to the UI: the heart simply shows as unknown, and the like action still
+// works because the server is the authority on the write.
+func (c *Client) LikeState(id int64) (bool, error) {
+	if id <= 0 {
+		return false, fmt.Errorf("song id is required")
+	}
+	s := &service.SongLikeCheckService{Ids: "[" + strconv.FormatInt(id, 10) + "]"}
+	code, body := s.SongLikeCheck()
+	var w struct {
+		Data []struct {
+			SongID int64 `json:"songId"`
+			Liked  bool  `json:"liked"`
+		} `json:"data"`
+	}
+	if err := check(code, body, "like state", &w); err != nil {
+		return false, err
+	}
+	for _, d := range w.Data {
+		if d.SongID == id {
+			return d.Liked, nil
+		}
+	}
+	return false, nil
+}

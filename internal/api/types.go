@@ -108,3 +108,29 @@ type wireSongDetail struct {
 		} `json:"ar"`
 	} `json:"songs"`
 }
+
+// wirePersonalFM is the personal-FM batch. The provider has shipped two shapes
+// over the years, so both field sets are declared and the parser prefers the
+// newer one.
+type wirePersonalFM struct {
+	Data []struct {
+		ID       int64  `json:"id"`
+		Name     string `json:"name"`
+		Duration int    `json:"duration"`
+		DT       int    `json:"dt"`
+		Artists  []struct {
+			Name string `json:"name"`
+		} `json:"artists"`
+		AR []struct {
+			Name string `json:"name"`
+		} `json:"ar"`
+		Album struct {
+			Name   string `json:"name"`
+			PicURL string `json:"picUrl"`
+		} `json:"album"`
+		AL struct {
+			Name   string `json:"name"`
+			PicURL string `json:"picUrl"`
+		} `json:"al"`
+	} `json:"data"`
+}
