@@ -211,6 +211,9 @@ func reply(ctx context.Context, state State, out io.Writer, rest string) {
 // sendTarget parses a numeric chat id or an @username.
 func sendTarget(token string) (sendParams, bool) {
 	if strings.HasPrefix(token, "@") {
+		if strings.TrimSpace(strings.TrimPrefix(token, "@")) == "" {
+			return sendParams{}, false
+		}
 		return sendParams{Username: token}, true
 	}
 	id, err := strconv.ParseInt(token, 10, 64)
