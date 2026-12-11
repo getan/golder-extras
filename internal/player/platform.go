@@ -70,6 +70,8 @@ func (p *platformBackend) Play(ctx context.Context, t Track) error {
 		p.mu.Unlock()
 		if same {
 			p.setState(StateStopped)
+			// The child exiting is this backend's end-of-track signal.
+			p.emit(EventEnded)
 		}
 	}()
 	return nil

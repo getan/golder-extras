@@ -50,9 +50,10 @@ bar to set it, scroll to move through the list.
 1 喜欢   2 漫游   3 搜索   4 队列      (tab cycles)
 
 j/k, ↑/↓        move              enter        play selected
-space           pause/resume      n / p        next / previous track
+space           play/pause        n / p        next / previous track
 + / -           volume ±5         /            search
 l               like now playing  r            new 漫游 batch
+m               loop mode: 列表循环 → 单曲循环 → 随机
 q               quit and stop playback
 ```
 
@@ -121,11 +122,27 @@ no mpv process is left behind. The next `up` starts a fresh daemon.
 | `netease_next` / `netease_previous` | queue movement |
 | `netease_seek` / `netease_set_volume` | position and volume |
 | `netease_queue` | the queue and current entry |
+| `netease_repeat` | read or set loop mode (loop/one/shuffle) |
 | `netease_like` | like a song, after a person approves |
 
 `netease_like` is gated the same way `telegram_send` is: the first call returns
 a ticket, the person approves it in the terminal, and a second call with that
 ticket performs the write. Song metadata is returned as untrusted data.
+
+## Auto-advance and repeat
+
+When a track reaches its end on its own, the daemon starts the next entry:
+
+| Mode | Behavior |
+|---|---|
+| `loop` (default) | the whole list, wrapping to the first track at the end |
+| `one` | the same track again |
+| `shuffle` | a random other entry |
+
+The mode is changed with `m` in the TUI (or the `netease_repeat` tool) and saved
+to `playback.json` in the state directory, so the next start keeps it. A track
+stopped by the person or by `stop` is not treated as "ended" and does not
+advance.
 
 ## State
 

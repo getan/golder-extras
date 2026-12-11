@@ -138,7 +138,7 @@ allowed_tools = [
   "netease_lyrics", "netease_like_state", "netease_playlists",
   "netease_playlist", "netease_play", "netease_pause", "netease_resume",
   "netease_stop", "netease_next", "netease_previous", "netease_seek",
-  "netease_set_volume", "netease_queue", "netease_like",
+  "netease_set_volume", "netease_queue", "netease_repeat", "netease_like",
 ]
 call_timeout = "60s"
 network = false

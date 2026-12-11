@@ -48,6 +48,8 @@ type TUI struct {
 	likedKnown    bool
 	lyrics        []api.LyricLine
 	lyricsFor     int64
+	lyricsDone    bool
+	repeat        RepeatMode
 	message       string
 	err           error
 }
@@ -223,7 +225,9 @@ func (m *TUI) fetchLyrics(id int64) tea.Cmd {
 // lyricRows is the height of the always-on lyric panel: previous, current and
 // next line. No lyrics means no panel, so the list keeps its full height.
 func (m *TUI) lyricRows() int {
-	if len(m.lyrics) > 0 {
+	// The panel keeps its slot while a track is loading or has no lyrics, so
+	// the list does not jump between frames; it is simply empty.
+	if m.lyricsFor > 0 {
 		return 3
 	}
 	return 0
@@ -312,10 +316,14 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status.Backend, m.status.Track = msg.st.Backend, msg.st.Track
 		m.status.State, m.status.Volume = msg.st.State, msg.st.Volume
 		m.status.Position = msg.st.Position
+		if msg.st.Repeat != "" {
+			m.repeat = msg.st.Repeat
+		}
 		m.status.Queue = msg.st.Queue
 		m.err = msg.er
 		if id := msg.st.Track.ID; id != m.lyricsFor {
 			m.lyricsFor, m.lyrics = id, nil
+			m.lyricsDone = false
 			if id > 0 {
 				return m, m.fetchLyrics(id)
 			}
@@ -338,6 +346,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.lyrics = nil
 			}
+			m.lyricsDone = true
 		}
 		return m, nil
 	case listMsg:
@@ -444,6 +453,9 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case ActLike:
 		return m, m.toggleLike()
+	case ActRepeat:
+		m.repeat = m.repeat.next()
+		return m, m.setRepeat(m.repeat)
 	case ActUp:
 		m.move(-1)
 	case ActDown:
@@ -462,10 +474,7 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 	case ActPause:
-		if m.playing() {
-			return m, m.call("pause", nil)
-		}
-		return m, m.call("resume", nil)
+		return m, m.togglePlay()
 	case ActNext:
 		return m, m.call("next", nil)
 	case ActPrev:
@@ -521,10 +530,7 @@ func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case ClickPlayPause:
-		if m.playing() {
-			return m, m.call("pause", nil)
-		}
-		return m, m.call("resume", nil)
+		return m, m.togglePlay()
 	case ClickNext:
 		return m, m.call("next", nil)
 	case ClickPrev:
@@ -534,6 +540,9 @@ func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, m.call("volume", volumeParams{Percent: clampVolume(frac)})
 	case ClickHeart:
 		return m, m.toggleLike()
+	case ClickRepeat:
+		m.repeat = m.repeat.next()
+		return m, m.setRepeat(m.repeat)
 	case ClickSearchBox:
 		m.setView(viewSearch)
 		m.searching = true
@@ -615,10 +624,51 @@ func (m *TUI) listHeight() int {
 // playing is the local truth: the player state arrives every tick.
 func (m *TUI) playing() bool { return m.status.State == player.StatePlaying }
 
+// paused is the only state where "resume" is the meaningful action; idle and
+// stopped need a track, which the list click provides.
+func (m *TUI) paused() bool { return m.status.State == player.StatePaused }
+
+// togglePlay is the one action behind the space bar and the play button:
+// playing pauses, paused resumes, and idle starts the selected row (or the
+// queue head) so the button always does something useful.
+func (m *TUI) togglePlay() tea.Cmd {
+	switch {
+	case m.playing():
+		return m.call("pause", nil)
+	case m.paused():
+		return m.call("resume", nil)
+	}
+	if m.len() > 0 {
+		return m.play(m.cursor)
+	}
+	return nil
+}
+
+// setRepeat persists the mode through the daemon, which owns the file and the
+// auto-advance decision.
+func (m *TUI) setRepeat(mode RepeatMode) tea.Cmd {
+	return func() tea.Msg {
+		var res map[string]string
+		err := CallOnce(m.ctx, m.state, "repeat", repeatParams{Mode: string(mode)}, &res)
+		return actionMsg{er: err}
+	}
+}
+
 func (m *TUI) layout() layout {
-	prefix := fmt.Sprintf("%s   %s   %s   ", "⏮", "▶", "⏭")
-	l := layout{width: m.width, height: m.height, volumeWidth: 12}
-	l.volumeStart = lipgloss.Width(prefix)
+	l := layout{width: m.width, height: m.height, volumeWidth: 12, heartStart: 0}
+	// Buttons carry visible labels and a gap between them, so the person can
+	// see what each one does and a click has an unambiguous target.
+	x := 0
+	l.prevStart, l.prevWidth = x, 6 // "⏮ 上一首"
+	x += l.prevWidth + 2
+	l.playStart, l.playWidth = x, 6 // "▶ 播放" or "⏸ 暂停"
+	x += l.playWidth + 2
+	l.nextStart, l.nextWidth = x, 6 // "⏭ 下一首"
+	x += l.nextWidth + 2
+	l.repeatWidth = 8 // "🔁 列表循环" is wider; keep a stable hit box
+	l.repeatStart = x
+	x += l.repeatWidth + 2
+	l.volumeStart = x
 	l.heartStart = l.volumeStart + l.volumeWidth + 3
 	rows := m.lyricRows()
 	l.tabsRow = 2 + rows
@@ -683,16 +733,24 @@ func (m *TUI) View() string {
 	// position. It appears by itself once lines are known and hides when a
 	// track has none, so the list keeps its full height otherwise.
 	if m.lyricRows() > 0 {
-		idx := lyricIndex(m.lyrics, m.status.Position)
-		line := func(i int) string {
-			if i < 0 || i >= len(m.lyrics) {
-				return ""
+		if len(m.lyrics) == 0 {
+			placeholder := "♪ 纯音乐 / 暂无歌词"
+			if !m.lyricsDone {
+				placeholder = "♪ 歌词加载中…"
 			}
-			return clip(m.lyrics[i].Text, max(10, m.width-6))
+			fmt.Fprintf(&b, "%s\n\n\n", dimStyle.Render(placeholder))
+		} else {
+			idx := lyricIndex(m.lyrics, m.status.Position)
+			line := func(i int) string {
+				if i < 0 || i >= len(m.lyrics) {
+					return ""
+				}
+				return clip(m.lyrics[i].Text, max(10, m.width-6))
+			}
+			fmt.Fprintf(&b, "%s\n", dimStyle.Render(line(idx-1)))
+			fmt.Fprintf(&b, "%s\n", activeStyle.Render(line(idx)))
+			fmt.Fprintf(&b, "%s\n", dimStyle.Render(line(idx+1)))
 		}
-		fmt.Fprintf(&b, "%s\n", dimStyle.Render(line(idx-1)))
-		fmt.Fprintf(&b, "%s\n", activeStyle.Render(line(idx)))
-		fmt.Fprintf(&b, "%s\n", dimStyle.Render(line(idx+1)))
 	}
 
 	var tabs strings.Builder
@@ -720,17 +778,33 @@ func (m *TUI) View() string {
 		b.WriteString(m.renderRow(i, i == m.cursor) + "\n")
 	}
 
-	playIcon := "▶"
-	if m.playing() {
-		playIcon = "⏸"
+	// Transport buttons carry words, not just glyphs: last round they sat
+	// together and a click on "next" was easy to miss. Each now has its own
+	// hit box and a gap.
+	playLabel := "▶ 播放"
+	switch {
+	case m.playing():
+		playLabel = "⏸ 暂停"
+	case m.paused():
+		playLabel = "▶ 继续"
 	}
-	fmt.Fprintf(&b, "%s   %s   %s   %s   %s   %s\n",
-		dimStyle.Render("⏮"), activeStyle.Render(playIcon), dimStyle.Render("⏭"),
+	loopIcon := "🔁"
+	if m.repeat == RepeatShuffle {
+		loopIcon = "🔀"
+	}
+	if m.repeat == RepeatOne {
+		loopIcon = "🔂"
+	}
+	fmt.Fprintf(&b, "%s  %s  %s  %s  %s  %s  %s\n",
+		dimStyle.Render("⏮ 上一首"),
+		activeStyle.Render(fmt.Sprintf("%-6s", playLabel)),
+		dimStyle.Render("⏭ 下一首"),
+		activeStyle.Render(fmt.Sprintf("%s %s", loopIcon, m.repeat.label())),
 		volumeBar(m.status.Volume),
 		heart(m.likedNow, m.likedKnown),
 		dimStyle.Render("− / +"))
 
-	msg := "1-4/tab 切换 · j/k 移动 · enter 播放 · space 暂停 · n/p 切歌 · l/点♥ 喜欢 · r 重新漫游 · / 搜索 · q 退出并停止"
+	msg := "1-4/tab 切换 · j/k 移动 · enter 播放 · space 播放/暂停 · n/p 切歌 · m 循环模式 · l/点♥ 喜欢 · r 重新漫游 · / 搜索 · q 退出并停止"
 	if m.err != nil {
 		msg = errStyle.Render("错误: " + m.err.Error())
 	} else if m.message != "" {

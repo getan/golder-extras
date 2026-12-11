@@ -122,3 +122,49 @@ func (q *Queue) Jump(i int) *player.Track {
 	q.current = t.ID
 	return &t
 }
+
+// WrapNext is Next for list-loop: at the end it returns to the first entry.
+func (q *Queue) WrapNext() *player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.tracks) == 0 {
+		return nil
+	}
+	q.pos = (q.pos + 1) % len(q.tracks)
+	t := q.tracks[q.pos]
+	q.current = t.ID
+	return &t
+}
+
+// Current returns the entry the cursor points at, without moving it.
+func (q *Queue) Current() *player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.pos < 0 || q.pos >= len(q.tracks) {
+		return nil
+	}
+	t := q.tracks[q.pos]
+	return &t
+}
+
+// ShuffleNext returns a random entry other than the current one when the queue
+// holds more than one track. randFn is injectable so the choice is testable.
+func (q *Queue) ShuffleNext(randFn func(n int) int) *player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.tracks) == 0 {
+		return nil
+	}
+	if len(q.tracks) == 1 {
+		q.pos = 0
+	} else {
+		i := randFn(len(q.tracks) - 1)
+		if i >= q.pos {
+			i++
+		}
+		q.pos = i
+	}
+	t := q.tracks[q.pos]
+	q.current = t.ID
+	return &t
+}

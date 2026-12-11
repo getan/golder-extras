@@ -59,7 +59,20 @@ type Player interface {
 	Snapshot() (Track, State, float64, int)
 	Caps() Caps
 	Close() error
+	// Events reports track-ended events. A channel that never yields (or a
+	// nil channel) means the backend cannot tell; the caller treats it as
+	// "no auto-advance" rather than guessing.
+	Events() <-chan Event
 }
+
+// Event is one player lifecycle fact the daemon reacts to.
+type Event struct {
+	Kind  string
+	Track Track
+}
+
+// EventEnded means the track reached its end on its own (not a stop command).
+const EventEnded = "ended"
 
 // New picks a backend. It never fails for "no player": that is a state the
 // caller reports, not an error a startup path should crash on.
@@ -84,9 +97,24 @@ type shared struct {
 	state  State
 	volume int
 	pos    float64
+	events chan Event
 }
 
-func newShared() *shared { return &shared{state: StateIdle, volume: 80} }
+func newShared() *shared {
+	return &shared{state: StateIdle, volume: 80, events: make(chan Event, 4)}
+}
+
+func (s *shared) Events() <-chan Event { return s.events }
+
+func (s *shared) emit(kind string) {
+	s.mu.Lock()
+	t := s.track
+	s.mu.Unlock()
+	select {
+	case s.events <- Event{Kind: kind, Track: t}:
+	default: // a slow consumer must not block the read loop
+	}
+}
 
 func (s *shared) set(t Track, st State) {
 	s.mu.Lock()

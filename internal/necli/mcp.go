@@ -257,6 +257,18 @@ func NewMCPServer(state State) *mcpsrv.Server {
 			},
 		},
 		mcpsrv.Tool{
+			Name:        "netease_repeat",
+			Description: "Report or set how the queue advances when a track ends: loop (whole list, wraps), one (same track), shuffle (random). Omit mode to just read it.",
+			Schema:      json.RawMessage(repeatSchema),
+			Handle: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				var p repeatParams
+				if err := mcpsrv.Decode(raw, &p); err != nil {
+					return nil, err
+				}
+				return rawCall(ctx, call, "repeat", p)
+			},
+		},
+		mcpsrv.Tool{
 			Name:        "netease_like",
 			Description: "Like (or unlike with liked=false) a song. Nothing changes on the first call: it returns a ticket the person must approve in the terminal, then call again with confirm_id.",
 			Schema:      json.RawMessage(likeSchema),
@@ -334,6 +346,8 @@ const playlistsSchema = `{"type":"object","properties":{"uid":{"type":"integer"}
 const idSchema = `{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}`
 
 const playSchema = `{"type":"object","properties":{"song_id":{"type":"integer"},"playlist_id":{"type":"integer"},"list":{"type":"string","enum":["liked","roam"]},"start":{"type":"integer","minimum":0}},"additionalProperties":false}`
+
+const repeatSchema = `{"type":"object","properties":{"mode":{"type":"string","enum":["loop","one","shuffle"]}},"additionalProperties":false}`
 
 const seekSchema = `{"type":"object","properties":{"seconds":{"type":"number","minimum":0}},"required":["seconds"],"additionalProperties":false}`
 

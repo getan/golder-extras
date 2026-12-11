@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 
@@ -37,10 +38,14 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	if d.Confirm == nil {
 		d.Confirm = NewConfirmer()
 	}
+	if d.Repeat == nil {
+		d.Repeat = &repeatState{mode: loadRepeat(d.State.Dir)}
+	}
 	svc := NewService(d.API, d.Player, d.Queue)
 	logf("player backend: %s", player.Which(p))
 
 	var mu sync.Mutex
+	go d.autoAdvance(ctx, svc, p, &mu, logf)
 	return daemon.Serve(ctx, d.State, func(ctx context.Context, req daemon.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -51,11 +56,31 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (any, error) {
 	switch req.Method {
 	case "status":
-		return svc.Status(ctx)
+		st, err := svc.Status(ctx)
+		st.Repeat = d.Repeat.get()
+		return st, err
 	case "player_status":
 		// Local only: the TUI polls this once a second, and Status would ask
 		// the provider who is signed in on every poll.
-		return svc.PlayerStatus(), nil
+		ps := svc.PlayerStatus()
+		ps.Repeat = d.Repeat.get()
+		return ps, nil
+	case "repeat":
+		var p repeatParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		if p.Mode != "" {
+			m := RepeatMode(p.Mode)
+			if !m.valid() {
+				return nil, fmt.Errorf("unknown repeat mode %q", p.Mode)
+			}
+			d.Repeat.set(m)
+			if err := saveRepeat(d.State.Dir, m); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]string{"mode": string(d.Repeat.get())}, nil
 	case "search":
 		var p searchParams
 		if err := daemon.DecodeParams(req, &p); err != nil {
@@ -214,6 +239,56 @@ func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (a
 		return map[string]bool{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("unknown method %q", req.Method)
+	}
+}
+
+// autoAdvance starts the next track when the player says one ended on its own.
+// It runs outside the request mutex so a long network resolve cannot block
+// status polls; it takes the mutex only when it starts playback.
+func (d Daemon) autoAdvance(ctx context.Context, svc *Service, p player.Player, mu *sync.Mutex, logf func(string, ...any)) {
+	events := p.Events()
+	if events == nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			if ev.Kind != player.EventEnded {
+				continue
+			}
+			mu.Lock()
+			mode := d.Repeat.get()
+			var next *player.Track
+			switch mode {
+			case RepeatOne:
+				next = d.Queue.Current()
+			case RepeatShuffle:
+				next = d.Queue.ShuffleNext(func(n int) int { return rand.IntN(n) })
+			default:
+				next = d.Queue.WrapNext()
+			}
+			if next == nil {
+				mu.Unlock()
+				continue
+			}
+			track := *next
+			if track.URL == "" {
+				if u, err := svc.api.SongURL(track.ID, 0); err == nil {
+					track.URL = u.URL
+				}
+			}
+			if track.URL != "" {
+				if err := p.Play(ctx, track); err != nil {
+					logf("auto-advance: %v", err)
+				}
+			}
+			mu.Unlock()
+		}
 	}
 }
 

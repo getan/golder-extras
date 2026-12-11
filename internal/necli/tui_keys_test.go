@@ -62,8 +62,10 @@ func TestKeyAction(t *testing.T) {
 
 func TestLayoutHit(t *testing.T) {
 	l := layout{width: 80, height: 30, tabsRow: 2, searchRow: 3,
-		listTop: 4, listHeight: 20, controlRow: 24, volumeStart: 12, volumeWidth: 12,
-		heartStart: 27}
+		listTop: 4, listHeight: 20, controlRow: 24,
+		prevStart: 0, prevWidth: 6, playStart: 8, playWidth: 6,
+		nextStart: 16, nextWidth: 6, repeatStart: 24, repeatWidth: 8,
+		volumeStart: 34, volumeWidth: 12, heartStart: 49}
 	tests := []struct {
 		x, y int
 		want clickTarget
@@ -76,13 +78,18 @@ func TestLayoutHit(t *testing.T) {
 		{0, 4, ClickList},
 		{79, 23, ClickList},
 		{0, 24, ClickPrev},
-		{4, 24, ClickPlayPause},
-		{8, 24, ClickNext},
-		{2, 24, ClickNone},
-		{12, 24, ClickVolumeBar},
-		{23, 24, ClickVolumeBar},
-		{27, 24, ClickHeart},
-		{28, 24, ClickNone},
+		{5, 24, ClickPrev},
+		{8, 24, ClickPlayPause},
+		{13, 24, ClickPlayPause},
+		{14, 24, ClickNone},
+		{16, 24, ClickNext},
+		{24, 24, ClickRepeat},
+		{31, 24, ClickRepeat},
+		{32, 24, ClickNone},
+		{34, 24, ClickVolumeBar},
+		{45, 24, ClickVolumeBar},
+		{49, 24, ClickHeart},
+		{6, 24, ClickNone},
 		{0, 23, ClickList},
 		{0, 26, ClickNone},
 	}
@@ -96,6 +103,7 @@ func TestLayoutHit(t *testing.T) {
 func TestLyricLayoutAndIndex(t *testing.T) {
 	m := newTUI(nil, State{})
 	m.width, m.height = 80, 30
+	m.lyricsFor = 1
 	m.lyrics = []api.LyricLine{{Time: 0, Text: "a"}, {Time: 4, Text: "b"}, {Time: 8, Text: "c"}}
 	l := m.layout()
 	if l.tabsRow != 5 || l.searchRow != 6 || l.listTop != 7 {
@@ -104,7 +112,7 @@ func TestLyricLayoutAndIndex(t *testing.T) {
 	if l.listTop+l.listHeight != l.controlRow {
 		t.Fatalf("list ends at %d, control is %d", l.listTop+l.listHeight, l.controlRow)
 	}
-	if l.volumeStart != 12 || l.heartStart != 27 {
+	if l.volumeStart != 34 || l.heartStart != 49 {
 		t.Fatalf("control geometry: volume=%d heart=%d", l.volumeStart, l.heartStart)
 	}
 	if got := lyricIndex(m.lyrics, 5); got != 1 {

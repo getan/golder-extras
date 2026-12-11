@@ -147,6 +147,7 @@ func (p *mpvBackend) readLoop() {
 		switch msg.Event {
 		case "end-file":
 			p.setState(StateStopped)
+			p.emit(EventEnded)
 		case "property-change":
 			switch msg.Name {
 			case "time-pos":

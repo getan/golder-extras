@@ -33,6 +33,7 @@ const (
 	ActSearch
 	ActRoamAgain
 	ActLike
+	ActRepeat
 	ActEscape
 	ActSubmit
 )
@@ -89,6 +90,8 @@ func keyAction(msg tea.KeyMsg) Action {
 		return ActRoamAgain
 	case "l":
 		return ActLike
+	case "m":
+		return ActRepeat
 	case "+", "=":
 		return ActVolUp
 	case "-":
@@ -111,6 +114,7 @@ const (
 	ClickNext
 	ClickVolumeBar
 	ClickHeart
+	ClickRepeat
 	ClickSearchBox
 )
 
@@ -123,6 +127,14 @@ type layout struct {
 	tabsRow       int
 	controlRow    int
 	searchRow     int
+	prevStart     int
+	prevWidth     int
+	playStart     int
+	playWidth     int
+	nextStart     int
+	nextWidth     int
+	repeatStart   int
+	repeatWidth   int
 	volumeStart   int
 	volumeWidth   int
 	heartStart    int
@@ -138,12 +150,14 @@ func (l layout) hit(x, y int) clickTarget {
 	}
 	if y == l.controlRow {
 		switch {
-		case x < 2:
+		case x >= l.prevStart && x < l.prevStart+l.prevWidth:
 			return ClickPrev
-		case x >= 4 && x < 6:
+		case x >= l.playStart && x < l.playStart+l.playWidth:
 			return ClickPlayPause
-		case x >= 8 && x < 10:
+		case x >= l.nextStart && x < l.nextStart+l.nextWidth:
 			return ClickNext
+		case x >= l.repeatStart && x < l.repeatStart+l.repeatWidth:
+			return ClickRepeat
 		case x >= l.volumeStart && x < l.volumeStart+l.volumeWidth:
 			return ClickVolumeBar
 		case x >= l.heartStart && x < l.heartStart+1:

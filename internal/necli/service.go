@@ -4,6 +4,7 @@ package necli
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/getan/golder-extras/internal/api"
 	"github.com/getan/golder-extras/internal/player"
@@ -19,6 +20,10 @@ type Daemon struct {
 	Player  player.Player
 	Confirm *Confirmer
 	Queue   *Queue
+	// Repeat is how the queue advances when a track ends on its own. It is
+	// loaded from playback.json at startup and changed through the repeat
+	// method, so the choice survives restarts.
+	Repeat *repeatState
 	// Shutdown asks the serving loop to return after the current request.
 	// It is how the TUI's quit closes the daemon (and with it mpv) rather
 	// than leaving a player process behind a closed window.
@@ -46,6 +51,7 @@ type Status struct {
 	State    player.State `json:"state"`
 	Volume   int          `json:"volume"`
 	Position float64      `json:"position"`
+	Repeat   RepeatMode   `json:"repeat"`
 	Queue    int          `json:"queue"`
 	Account  api.Account  `json:"account"`
 }
@@ -75,7 +81,33 @@ type playerStatus struct {
 	State    player.State `json:"state"`
 	Volume   int          `json:"volume"`
 	Position float64      `json:"position"`
+	Repeat   RepeatMode   `json:"repeat"`
 	Queue    int          `json:"queue"`
+}
+
+// repeatParams sets the mode; an empty Mode asks for the current one.
+type repeatParams struct {
+	Mode string `json:"mode,omitempty"`
+}
+
+// repeatState is shared rather than copied with the Daemon value: handle and
+// autoAdvance must see the same mode, and a value field would leave the
+// goroutine on the startup setting until the next restart.
+type repeatState struct {
+	mu   sync.RWMutex
+	mode RepeatMode
+}
+
+func (r *repeatState) get() RepeatMode {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.mode
+}
+
+func (r *repeatState) set(m RepeatMode) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mode = m
 }
 
 // PlayerStatus is the local answer the TUI polls: no provider call, no login
