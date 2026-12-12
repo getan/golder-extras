@@ -6,7 +6,46 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 )
+
+// probeGolderSupportsStateDir reports whether the installed Golder knows the
+// `mcp add --state-dir` flag. Golder 1.6.14 and later do; older builds must
+// keep working, so the flag is only added when the help text advertises it.
+func probeGolderSupportsStateDir(golder string) bool {
+	out, err := exec.Command(golder, "mcp", "add", "--help").CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "--state-dir")
+}
+
+// connectSteps builds the Golder commands for one registration.
+//
+// stateDir asks Golder for the persistent private HOME that state_dir provides.
+// That is what lets the MCP adapter share the login and the socket across
+// sessions; without it every session gets a throwaway HOME and a fresh login.
+func connectSteps(exe, stateDir string, persistent bool) [][]string {
+	// The MCP adapter talks to the daemon over the local socket; when the state
+	// directory is not the default, the adapter must be told the same one.
+	args := []string{"mcp"}
+	if stateDir != "" && !isDefaultStateDir(stateDir) {
+		args = append(args, "--state", stateDir)
+	}
+
+	// Remove first: `mcp add` rejects an existing source, and a re-run after an
+	// upgrade should replace the old path rather than fail. A missing source is
+	// expected on the first run, so its error is not fatal.
+	remove := []string{"mcp", "remove", "netease", "--yes"}
+	add := []string{"mcp", "add", "netease", "--transport", "stdio"}
+	if persistent {
+		add = append(add, "--state-dir")
+	}
+	add = append(add, "--yes", "--", exe)
+	add = append(add, args...)
+	enable := []string{"mcp", "enable", "netease", "--yes"}
+	return [][]string{remove, add, enable}
+}
 
 // ConnectGolder registers this binary as a Golder MCP source and enables it.
 //
@@ -23,24 +62,14 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 	if err != nil {
 		return fmt.Errorf("golder is not on PATH: install it first (https://golder-cli.pages.dev), then run `golder-netease connect`")
 	}
-	// The MCP adapter talks to the daemon over the local socket; when the state
-	// directory is not the default, the adapter must be told the same one.
-	args := []string{"mcp"}
-	if state.Dir != "" && !isDefaultStateDir(state.Dir) {
-		args = append(args, "--state", state.Dir)
-	}
-
-	// Remove first: `mcp add` rejects an existing source, and a re-run after an
-	// upgrade should replace the old path rather than fail. A missing source is
-	// expected on the first run, so its error is not fatal.
-	remove := []string{"mcp", "remove", "netease", "--yes"}
-	add := append([]string{"mcp", "add", "netease", "--transport", "stdio", "--yes", "--", exe}, args...)
-	enable := []string{"mcp", "enable", "netease", "--yes"}
-
-	steps := [][]string{remove, add, enable}
+	persistent := probeGolderSupportsStateDir(golder)
+	steps := connectSteps(exe, state.Dir, persistent)
 	if dryRun {
 		for _, step := range steps {
 			fmt.Fprintln(out, "golder", joinArgs(step))
+		}
+		if !persistent {
+			fmt.Fprintln(out, "# this golder predates --state-dir; the extension gets a throwaway HOME")
 		}
 		return nil
 	}
@@ -56,6 +85,11 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 		}
 	}
 	fmt.Fprintln(out, "connected: Golder now sees this daemon as mcp:netease (takes effect in new sessions)")
+	if persistent {
+		fmt.Fprintln(out, "persistent HOME: the extension keeps its login and socket under $GOLDER_HOME/extensions/mcp-netease/home")
+	}
+	fmt.Fprintln(out, "reinstalling this binary revokes Golder's approval (the fingerprint hashes the executable);")
+	fmt.Fprintln(out, "after an upgrade run: golder mcp enable netease --yes")
 	return nil
 }
 
