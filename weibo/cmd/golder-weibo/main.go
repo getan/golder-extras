@@ -204,7 +204,8 @@ func login(ctx context.Context, state wbcli.State, out io.Writer) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			// Ctrl-C is the person declining to scan, not an error to print.
+			return nil
 		case <-deadline.C:
 			return fmt.Errorf("二维码已过期，请重新运行 login")
 		case <-ticker.C:
@@ -224,6 +225,12 @@ func login(ctx context.Context, state wbcli.State, out io.Writer) error {
 			return fmt.Errorf("二维码已过期，请重新运行 login")
 		case wbapi.QRConfirmed:
 			ck := q.Cookie()
+			if !strings.Contains(ck, "SUB=") {
+				// One more beat: the callback can set SUB on a redirect the
+				// jar sees a moment after the check answer.
+				time.Sleep(500 * time.Millisecond)
+				ck = q.Cookie()
+			}
 			if !strings.Contains(ck, "SUB=") {
 				return fmt.Errorf("登录确认了，但没有收到会话 cookie；请重试")
 			}

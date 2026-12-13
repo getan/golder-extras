@@ -44,6 +44,8 @@ func (s QRState) String() string {
 // cookie jar, because the confirmed session lands there as Set-Cookie.
 type QRLogin struct {
 	http *http.Client
+	// base is the passport host; tests point it at a local server.
+	base string
 }
 
 // NewQRLogin returns a scan flow with its own jar.
@@ -52,7 +54,7 @@ func NewQRLogin() (*QRLogin, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &QRLogin{http: &http.Client{Timeout: 20 * time.Second, Jar: jar}}, nil
+	return &QRLogin{http: &http.Client{Timeout: 20 * time.Second, Jar: jar}, base: passportURL}, nil
 }
 
 // Generate asks for a code and returns the qrid plus the payload to render.
@@ -81,36 +83,49 @@ func (q *QRLogin) Generate(ctx context.Context) (qrid, payload string, err error
 	return w.Data.QRID, payload, nil
 }
 
-// Poll checks the code once.
+// Poll checks the code once. On QRSignedIn it follows the URL the server
+// returns, which is what actually plants the personal SUB cookie: the check
+// endpoint only reports that the phone confirmed. Skipping the follow leaves
+// a "successful" login with no session, which is exactly what the first
+// implementation did.
 func (q *QRLogin) Poll(ctx context.Context, qrid string) (QRState, error) {
 	qy := url.Values{
 		"entry": {"miniblog"}, "source": {""}, "url": {""},
 		"qrid": {qrid}, "disp": {""}, "rid": {"getriderror"}, "ver": {"20250101"},
 	}
-	endpoint := passportURL + "/sso/v2/qrcode/check?" + qy.Encode()
-	body, err := q.get(ctx, http.MethodGet, endpoint, "https://passport.weibo.com/sso/signin")
+	endpoint := q.base + "/sso/v2/qrcode/check?" + qy.Encode()
+	body, err := q.get(ctx, http.MethodGet, endpoint, q.base+"/sso/signin")
 	if err != nil {
 		return 0, err
 	}
 	var w struct {
 		Retcode int    `json:"retcode"`
 		Msg     string `json:"msg"`
+		Data    struct {
+			URL string `json:"url"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &w); err != nil {
 		return 0, fmt.Errorf("weibo: decode qr check: %w", err)
 	}
 	switch w.Retcode {
 	case 20000000:
+		if w.Data.URL != "" {
+			if _, err := q.get(ctx, http.MethodGet, w.Data.URL, q.base+"/sso/signin"); err != nil {
+				return 0, fmt.Errorf("weibo: finishing login: %w", err)
+			}
+		}
 		return QRConfirmed, nil
 	case 50114001:
 		return QRWaiting, nil
 	case 50114002:
 		return QRScanned, nil
 	case 50114003:
-		// The page treats "confirmed" as the moment to finish the flow; the SUB
-		// cookie may land on this same response.
-		return QRConfirmed, nil
-	case 50114004, 50114005:
+		// The page renders this as "扫描成功"; the personal cookie arrives with
+		// the URL of the next check, so keep polling rather than declaring
+		// success here.
+		return QRScanned, nil
+	case 50114004, 50114015:
 		if strings.Contains(w.Msg, "取消") {
 			return QRCancelled, nil
 		}
