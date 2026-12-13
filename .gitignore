@@ -1,5 +1,7 @@
 .build/
 dist/
+# Browser tool runtime state (session and page metadata), never project files.
+.golder/
 
 # Downloaded media and session material must never be committed. The program
 # keeps these under ~/.local/state by default; these patterns catch a checkout
