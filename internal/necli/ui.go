@@ -20,7 +20,9 @@ func RunUI(ctx context.Context, state State, in io.Reader, out io.Writer) error 
 	if err := CallOnce(ctx, state, "status", nil, &st); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "golder-netease", Version)
+	// Same header shape as the TUI and the other programs: the app name first,
+	// so a terminal or a log clearly says which program it is.
+	fmt.Fprintf(out, "云音乐  golder-netease %s\n", Version)
 	if !st.Account.LoggedIn {
 		fmt.Fprintln(out, "not logged in — run `golder-netease login` in another terminal")
 	}

@@ -157,12 +157,15 @@ func (p *mpvBackend) readLoop() {
 		}
 		switch msg.Event {
 		case "end-file":
-			p.setState(StateStopped)
-			// mpv also emits end-file with reason "stop" when a new loadfile
-			// replaces the current one. Treating that as "ended" made the
-			// daemon advance immediately after every explicit play, skipping
-			// a track. Only a natural end (eof) or a decode error advances.
+			// mpv emits end-file with reason "stop" when a new loadfile
+			// replaces the current track. That event races the Play() call
+			// that just set StatePlaying, and unconditionally storing
+			// StateStopped here left the transport bar showing "▶ 播放" while
+			// audio was already playing. Only a natural end (eof/error) or an
+			// explicit stop may change the state; a replace-stop is ignored
+			// because Play() owns the state for the new track.
 			if naturalEnd(msg.Reason) {
+				p.setState(StateStopped)
 				p.emit(EventEnded)
 			}
 		case "property-change":
