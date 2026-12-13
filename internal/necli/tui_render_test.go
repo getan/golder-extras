@@ -28,6 +28,32 @@ func TestViewShowsLyrics(t *testing.T) {
 	}
 }
 
+// TestControlLabelsFollowState pins the transport bar's spelling against the
+// player state. The bug this guards was a state store that kept "stopped"
+// after a replace-play, so the bar said "▶ 播放" while audio was playing.
+func TestControlLabelsFollowState(t *testing.T) {
+	m := newTUI(nil, State{})
+	for _, tc := range []struct {
+		state player.State
+		want  string
+	}{
+		{player.StatePlaying, "⏸ 暂停"},
+		{player.StatePaused, "▶ 继续"},
+		{player.StateStopped, "▶ 播放"},
+		{player.StateIdle, "▶ 播放"},
+	} {
+		m.status.State = tc.state
+		if _, play, _, _ := m.controlLabels(); play != tc.want {
+			t.Fatalf("state %v: button = %q, want %q", tc.state, play, tc.want)
+		}
+	}
+	// The header leads with the app name, so the frame names its program.
+	m.width, m.height = 80, 30
+	if view := m.View(); !strings.HasPrefix(view, "云音乐") {
+		t.Fatalf("first line does not lead with the app name:\n%s", view)
+	}
+}
+
 // TestViewMarksPlayingRow checks the marker follows the player's track id, not
 // the cursor or the queue index: the reported confusion was a cursor that
 // looked like a playback marker but never moved.
