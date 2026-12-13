@@ -88,6 +88,15 @@ jobs:
               main=./netease/cmd/golder-netease
               readme=netease/README.md
               ;;
+            xueqiu)
+              pkg=github.com/getan/golder-extras/internal/xqcli
+              main=./xueqiu/cmd/golder-xueqiu
+              readme=xueqiu/README.md
+              ;;
+            *)
+              echo "::error::no build recipe for program '$PROGRAM'"
+              exit 1
+              ;;
           esac
           out=dist
           rm -rf "$out"; mkdir -p "$out"
