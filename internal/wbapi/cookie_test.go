@@ -21,11 +21,10 @@ func (h *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-// TestCommaCookieReachesHeader is the regression test for the second login
-// bug. Weibo's SUB contains commas; net/http drops such a cookie when it
-// serialises the jar, so the request arrived with no session and every
-// personal endpoint answered ok:-100 even though the scan had succeeded.
-func TestCommaCookieReachesHeader(t *testing.T) {
+// TestVerifiedCommaCookieReachesHeader: a verified personal session is sent
+// verbatim. Weibo's SUB contains commas, and the jar would quote (or drop) it,
+// so the request would lose the session even though the scan had succeeded.
+func TestVerifiedCommaCookieReachesHeader(t *testing.T) {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +34,7 @@ func TestCommaCookieReachesHeader(t *testing.T) {
 
 	const raw = "SUBP=visitor; SUB=abc,def,ghi; XSRF-TOKEN=tok"
 	c.SetCookie(raw)
+	c.SetAccount(Account{LoggedIn: true, UserID: "1", Name: "me"})
 	if _, err := c.raw(context.Background(), http.MethodGet, webBase+"/ajax/profile/info", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,32 @@ func TestCommaCookieReachesHeader(t *testing.T) {
 	}
 }
 
-// TestLoadKeepsSavedHeader: a saved session must be replayed verbatim rather
+// TestUnverifiedCookieFallsBackToJar: an unverified session must not be forced
+// onto the wire. Forcing a rejected passport SUB makes even the visitor feed
+// come back empty; falling back to the jar keeps the working visitor cookies.
+func TestUnverifiedCookieFallsBackToJar(t *testing.T) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &headerTransport{}
+	c := &Client{http: &http.Client{Jar: jar, Transport: tr}}
+	c.SetCookie("SUBP=visitor; SUB=abc,def,ghi; XSRF-TOKEN=tok")
+
+	if _, err := c.raw(context.Background(), http.MethodGet, webBase+"/ajax/profile/info", nil); err != nil {
+		t.Fatal(err)
+	}
+	// The jar is expected to quote the comma value; what must not happen is the
+	// exact browser form being forced onto the wire for an unverified session.
+	if strings.Contains(tr.cookie, "SUB=abc,def,ghi") {
+		t.Fatalf("unverified SUB was sent verbatim: %q", tr.cookie)
+	}
+	if !strings.Contains(tr.cookie, "SUBP=visitor") {
+		t.Fatalf("visitor cookies were lost: %q", tr.cookie)
+	}
+}
+
+// TestLoadKeepsSavedHeader: a verified session must be replayed verbatim rather
 // than re-serialised through the jar.
 func TestLoadKeepsSavedHeader(t *testing.T) {
 	dir := t.TempDir()
@@ -51,6 +76,7 @@ func TestLoadKeepsSavedHeader(t *testing.T) {
 	tr := &headerTransport{}
 	c := &Client{dir: dir, http: &http.Client{Jar: jar, Transport: tr}}
 	c.SetCookie("SUBP=v; SUB=a,b; XSRF-TOKEN=t")
+	c.SetAccount(Account{LoggedIn: true, UserID: "1", Name: "me"})
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}

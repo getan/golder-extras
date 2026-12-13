@@ -42,6 +42,14 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	}
 	if a := client.VerifyLogin(ctx); a.LoggedIn {
 		client.SetAccount(a)
+	} else if len(client.RawCookie()) > 0 {
+		// A stored personal session that the site no longer accepts poisons the
+		// whole client, feeds included. Start a clean visitor session instead.
+		if err := client.ResetVisitor(ctx); err != nil {
+			logf("visitor reset: %v", err)
+		} else {
+			logf("stored session was rejected; reset to a visitor session")
+		}
 	}
 	svc := &Service{client: client}
 	logf("serving %s (logged_in=%v)", d.State.Socket, svc.status().LoggedIn)

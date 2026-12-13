@@ -47,9 +47,10 @@ type Client struct {
 	user   Account
 	loaded bool
 	// rawCookie is the "k=v; k=v" header sent verbatim. Weibo's SUB contains
-	// commas, and net/http's cookie serialization silently drops any cookie
-	// whose value contains one — so a jar-only client reaches the API with no
-	// session at all and every personal endpoint answers ok:-100.
+	// commas, and the jar serialises such a value quoted (SUB="a,b"), which is
+	// not the wire form the browser sends. A verified session is replayed
+	// exactly; an unverified one is left to the jar so it cannot displace the
+	// working visitor cookies.
 	rawCookie string
 }
 
@@ -136,11 +137,24 @@ func (c *Client) setRaw(raw string) {
 func (c *Client) cookieHeader() string {
 	c.mu.Lock()
 	raw := c.rawCookie
+	verified := c.user.LoggedIn
 	c.mu.Unlock()
-	if raw != "" {
+	// Only a verified personal session may be replayed verbatim. An unverified
+	// one (the QR flow can hand back a passport SUB that weibo.com rejects)
+	// must not be forced onto the wire: doing so makes even the visitor feed
+	// come back empty. Without an explicit header the jar serialises instead,
+	// which drops the comma-bearing SUB and leaves the working visitor cookies.
+	if verified && raw != "" {
 		return raw
 	}
-	return c.CookieString()
+	return ""
+}
+
+// RawCookie returns the header currently pinned for verbatim replay.
+func (c *Client) RawCookie() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rawCookie
 }
 
 // CookieString is the jar's current cookies in one header value.
@@ -170,6 +184,11 @@ func (c *Client) Save() error {
 	// Persist the exact header that is actually being sent; a jar round-trip
 	// would lose any cookie whose value contains a comma.
 	ck := c.cookieHeader()
+	if ck == "" {
+		// Unverified: keep the full jar so a later successful verification (or
+		// the visitor handshake) still has everything it needs.
+		ck = c.CookieString()
+	}
 	b, err := json.Marshal(struct {
 		Cookie    string  `json:"cookie"`
 		User      Account `json:"user"`
@@ -193,6 +212,30 @@ func (c *Client) SetAccount(a Account) {
 	c.mu.Lock()
 	c.user = a
 	c.mu.Unlock()
+}
+
+// ResetVisitor discards the current cookies and performs a fresh visitor
+// handshake. A rejected personal SUB is worse than no session at all: weibo.com
+// treats the request as a broken login and even the visitor feed comes back
+// empty, so recovery means starting over.
+func (c *Client) ResetVisitor(ctx context.Context) error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.http.Jar = jar
+	c.rawCookie = ""
+	c.user = Account{}
+	c.loaded = false
+	c.mu.Unlock()
+	if err := c.BootstrapVisitor(ctx); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.loaded = true
+	c.mu.Unlock()
+	return c.Save()
 }
 
 // BootstrapVisitor is the handshake weibo.com performs before showing an

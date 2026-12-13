@@ -265,7 +265,7 @@ func saveSession(ctx context.Context, state wbcli.State, cookie string, out io.W
 	fmt.Fprintln(out, "已收到会话 cookie，但 weibo.com 仍未认可它（仍未登录）。")
 	fmt.Fprintln(out, "推荐/热搜作为访客仍可使用；个人会话请改用浏览器 cookie：")
 	fmt.Fprintln(out, "  golder-weibo login --cookie '从浏览器复制的完整 Cookie 请求头'")
-	return fmt.Errorf("weibo: 扫码确认成功，但未能建立 weibo.com 个人会话")
+	return fmt.Errorf("weibo: 会话 cookie 未被 weibo.com 认可，未建立个人会话")
 }
 
 func heat(n int64) string {

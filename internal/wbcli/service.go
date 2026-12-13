@@ -45,10 +45,23 @@ func (s *Service) SetCookie(ctx context.Context, raw string) (Status, error) {
 	if raw == "" {
 		return Status{}, fmt.Errorf("weibo: empty cookie")
 	}
+	prev := s.client.RawCookie()
 	s.client.SetCookie(raw)
-	if a := s.client.VerifyLogin(ctx); a.LoggedIn {
-		s.client.SetAccount(a)
+	a := s.client.VerifyLogin(ctx)
+	if !a.LoggedIn {
+		// The site rejected this cookie (the QR flow can yield a passport
+		// session weibo.com still treats as a visitor). Keeping it would make
+		// even the feeds come back empty, so fall back to a clean visitor
+		// session rather than leaving a broken login in place.
+		if err := s.client.ResetVisitor(ctx); err != nil {
+			if prev != "" {
+				s.client.SetCookie(prev)
+			}
+			_ = s.client.Save()
+		}
+		return s.status(), nil
 	}
+	s.client.SetAccount(a)
 	if err := s.client.Save(); err != nil {
 		return Status{}, err
 	}
