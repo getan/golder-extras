@@ -118,15 +118,17 @@ func (c *Client) FollowingTimeline(ctx context.Context, limit int) ([]Status, er
 
 // FollowingTimelinePage returns one page of 关注的人的动态.
 //
-// The old /statuses/following_timeline.json now answers 404, which silently
-// made every 动态 view fall back to 热门. The web client's 关注 tab uses
-// /v4/statuses/home_timeline.json, whose payload is `home_timeline` plus
-// next_max_id; that is what this reads.
+// The old /statuses/following_timeline.json now answers 404. The web client's
+// 关注 tab is /v4/statuses/home_timeline.json with source=股票微博; without
+// that parameter the same endpoint returns announcements for the stocks in
+// 自选 (微软, 纳指ETF, …), which is a different feed and was what the tab
+// showed before.
 func (c *Client) FollowingTimelinePage(ctx context.Context, limit int, maxID int64) (FeedPage, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
-	endpoint := "https://xueqiu.com/v4/statuses/home_timeline.json?count=" + strconv.Itoa(limit)
+	endpoint := "https://xueqiu.com/v4/statuses/home_timeline.json?count=" + strconv.Itoa(limit) +
+		"&source=" + url.QueryEscape("股票微博")
 	if maxID > 0 {
 		endpoint += "&max_id=" + strconv.FormatInt(maxID, 10)
 	}

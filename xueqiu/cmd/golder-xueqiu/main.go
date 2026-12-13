@@ -93,7 +93,7 @@ func run(args []string, out, errOut io.Writer) error {
 	profit := fs.String("profit", "monthly_gain", "for cubes: monthly_gain, daily_gain or annualized_gain_rate")
 	limit := fs.Int("limit", 0, "for cubes/feed: how many rows")
 	maxID := fs.Int64("max-id", 0, "for feed: load the page after this cursor")
-	source := fs.String("source", "", "for feed: following, hot, live (7x24), news, video, fund, investor, etf")
+	source := fs.String("source", "", "for feed: following, hot, live (7x24), news, fund, investor, etf")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -400,7 +400,7 @@ func usage(out io.Writer) {
   golder-xueqiu quote S…       print quotes and exit
   golder-xueqiu cubes          discover 组合广场 (--profit, --limit)
   golder-xueqiu feed           print one page of 动态 and its next cursor
-                               (--source following|hot|live|news|video|fund|investor|etf)
+                               (--source following|hot|live|news|fund|investor|etf)
   golder-xueqiu show U/ID      print one 动态's full text (user/status)
 
 Flags such as --state go before positional arguments:

@@ -32,7 +32,7 @@ func TestParseFeedSource(t *testing.T) {
 
 // TestFeedSourceLabels: the submenu shows exactly these, in this order.
 func TestFeedSourceLabels(t *testing.T) {
-	want := []string{"关注", "热门", "7x24", "资讯", "视频", "基金", "达人", "ETF"}
+	want := []string{"关注", "热门", "7x24", "资讯", "基金", "达人", "ETF"}
 	if len(FeedSources) != len(want) {
 		t.Fatalf("%d sources, want %d", len(FeedSources), len(want))
 	}

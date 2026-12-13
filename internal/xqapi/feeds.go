@@ -2,6 +2,7 @@ package xqapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 )
@@ -17,16 +18,19 @@ const (
 	SourceHot       FeedSource = "hot"       // 热门
 	SourceLive      FeedSource = "live"      // 7x24
 	SourceNews      FeedSource = "news"      // 资讯
-	SourceVideo     FeedSource = "video"     // 视频
 	SourceFund      FeedSource = "fund"      // 基金
 	SourceInvestor  FeedSource = "investor"  // 达人
 	SourceETF       FeedSource = "etf"       // ETF
 )
 
 // FeedSources is the tab order shown in the TUI's 动态 submenu.
+//
+// 视频 is deliberately absent: /recommend-proxy/video_push.json answers with
+// link cards whose `data` has no text, so the tab rendered rows of empty text.
+// A tab that cannot show its content is worse than no tab.
 var FeedSources = []FeedSource{
 	SourceFollowing, SourceHot, SourceLive, SourceNews,
-	SourceVideo, SourceFund, SourceInvestor, SourceETF,
+	SourceFund, SourceInvestor, SourceETF,
 }
 
 // ParseFeedSource accepts the English names above and the Chinese labels the
@@ -34,7 +38,7 @@ var FeedSources = []FeedSource{
 func ParseFeedSource(s string) (FeedSource, error) {
 	switch FeedSource(s) {
 	case SourceFollowing, SourceHot, SourceLive, SourceNews,
-		SourceVideo, SourceFund, SourceInvestor, SourceETF:
+		SourceFund, SourceInvestor, SourceETF:
 		return FeedSource(s), nil
 	}
 	switch s {
@@ -46,8 +50,6 @@ func ParseFeedSource(s string) (FeedSource, error) {
 		return SourceLive, nil
 	case "资讯", "新闻":
 		return SourceNews, nil
-	case "视频":
-		return SourceVideo, nil
 	case "基金":
 		return SourceFund, nil
 	case "达人":
@@ -69,8 +71,6 @@ func (s FeedSource) Label() string {
 		return "7x24"
 	case SourceNews:
 		return "资讯"
-	case SourceVideo:
-		return "视频"
 	case SourceFund:
 		return "基金"
 	case SourceInvestor:
@@ -102,8 +102,6 @@ func (c *Client) FeedPageOf(ctx context.Context, source FeedSource, limit int, c
 		return c.livePage(ctx, limit, cursor)
 	case SourceNews:
 		return c.recommendPage(ctx, SourceNews, limit, cursor)
-	case SourceVideo:
-		return c.recommendPage(ctx, SourceVideo, limit, cursor)
 	case SourceFund:
 		return c.recommendPage(ctx, SourceFund, limit, cursor)
 	case SourceInvestor:
@@ -167,9 +165,6 @@ func (c *Client) recommendPage(ctx context.Context, source FeedSource, limit int
 		endpoint = "https://xueqiu.com/v4/statuses/public_timeline_by_category.json" +
 			"?since_id=-1&max_id=-1&count=" + strconv.Itoa(limit) +
 			"&category=6&page=" + strconv.FormatInt(page, 10)
-	case SourceVideo:
-		endpoint = "https://xueqiu.com/recommend-proxy/video_push.json?count=" + strconv.Itoa(limit) +
-			"&page=" + strconv.FormatInt(page, 10)
 	case SourceFund:
 		endpoint = "https://xueqiu.com/statuses/fundx/public/list.json?count=" + strconv.Itoa(limit) +
 			"&page=" + strconv.FormatInt(page, 10)
@@ -191,6 +186,15 @@ func (c *Client) recommendPage(ctx context.Context, source FeedSource, limit int
 	if err := c.Do(ctx, "GET", endpoint, nil, &w); err != nil {
 		return FeedPage{}, err
 	}
+	// 资讯 wraps each item as a JSON string in `data`, so a plain decode leaves
+	// text empty. Read the raw list as well and fall back to that wrapper.
+	var raw struct {
+		List []struct {
+			ID   int64  `json:"id"`
+			Data string `json:"data"`
+		} `json:"list"`
+	}
+	_ = c.Do(ctx, "GET", endpoint, nil, &raw)
 	out := make([]Status, 0, len(w.List))
 	for _, s := range w.List {
 		if s.ID == 0 {
@@ -198,10 +202,39 @@ func (c *Client) recommendPage(ctx context.Context, source FeedSource, limit int
 		}
 		out = append(out, statusFrom(s))
 	}
+	if source == SourceNews {
+		out = newsFromData(raw.List)
+	}
 	next := w.NextMaxID
 	if next == 0 && w.HasNextPage && len(out) > 0 {
 		// The page-number feeds have no max_id; carry the page forward.
 		next = page + 1
 	}
 	return FeedPage{Statuses: out, NextMaxID: next}, nil
+}
+
+// newsFromData unwraps 资讯 items. Each entry's `data` is a JSON object with
+// the real id/text/created_at; the outer row only carries the category.
+func newsFromData(items []struct {
+	ID   int64  `json:"id"`
+	Data string `json:"data"`
+}) []Status {
+	out := make([]Status, 0, len(items))
+	for _, it := range items {
+		if it.Data == "" {
+			continue
+		}
+		var inner wireStatus
+		if err := json.Unmarshal([]byte(it.Data), &inner); err != nil {
+			continue
+		}
+		if inner.ID == 0 {
+			inner.ID = it.ID
+		}
+		if inner.ID == 0 {
+			continue
+		}
+		out = append(out, statusFrom(inner))
+	}
+	return out
 }
