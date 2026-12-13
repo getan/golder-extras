@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
 
 	"github.com/getan/golder-extras/internal/xqapi"
@@ -198,6 +199,35 @@ func clip(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+// padCells pads s with spaces to n display columns. fmt's %-14s counts bytes,
+// not columns: a Chinese name is two columns per rune but three bytes, so
+// %-14s left CJK names short and long ones pushed the price column right.
+func padCells(s string, n int) string {
+	w := lipgloss.Width(s)
+	if w >= n {
+		return clipCells(s, n)
+	}
+	return s + strings.Repeat(" ", n-w)
+}
+
+// clipCells truncates s to at most n display columns, adding … when cut.
+func clipCells(s string, n int) string {
+	if lipgloss.Width(s) <= n {
+		return s
+	}
+	var b strings.Builder
+	w := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if w+rw > n-1 {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	return b.String() + "…"
 }
 
 func formatTime(ms int64) string {

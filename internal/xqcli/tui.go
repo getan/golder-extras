@@ -582,13 +582,15 @@ func (m *TUI) list() []string {
 			if name == "" && i < len(m.items) {
 				name = m.items[i].Name
 			}
-			out = append(out, fmt.Sprintf("%-10s %-14s %9.3f %+7.2f%%", q.Symbol, clip(name, 14), q.Current, q.Percent))
+			out = append(out, fmt.Sprintf("%s %s %9.3f %+7.2f%%",
+				padCells(q.Symbol, 10), padCells(name, 16), q.Current, q.Percent))
 		}
 		return out
 	case viewFeed:
 		out := make([]string, 0, len(m.feed))
 		for _, s := range m.feed {
-			out = append(out, fmt.Sprintf("%-14s %-8s %s", clip(s.UserName, 14), xqapi.FormatAgo(s.CreatedAt), clip(oneLine(s.Text), 60)))
+			out = append(out, fmt.Sprintf("%s %s %s",
+				padCells(s.UserName, 14), padCells(xqapi.FormatAgo(s.CreatedAt), 8), clip(oneLine(s.Text), 60)))
 		}
 		return out
 	case viewCube:
@@ -597,14 +599,14 @@ func (m *TUI) list() []string {
 		}
 		out := make([]string, 0, len(m.hotCubes))
 		for _, c := range m.hotCubes {
-			out = append(out, fmt.Sprintf("%-8s %-16s 月 %+7.2f%%  累计 %+8.2f%%  %d人",
-				c.Symbol, clip(c.Name, 16), c.MonthlyGain, c.TotalGain, c.Followers))
+			out = append(out, fmt.Sprintf("%s %s 月 %+7.2f%%  累计 %+8.2f%%  %d人",
+				padCells(c.Symbol, 8), padCells(c.Name, 16), c.MonthlyGain, c.TotalGain, c.Followers))
 		}
 		return out
 	case viewSearch:
 		out := make([]string, 0, len(m.hits))
 		for _, h := range m.hits {
-			out = append(out, fmt.Sprintf("%-10s %s", h.Symbol, h.Name))
+			out = append(out, fmt.Sprintf("%s %s", padCells(h.Symbol, 10), h.Name))
 		}
 		return out
 	}
@@ -757,19 +759,30 @@ func (m *TUI) View() string {
 }
 
 // padToHeight appends blank lines until the frame has exactly h lines.
+//
+// The frame must not end with a newline: Bubble Tea measures the frame as a
+// block, and a trailing newline makes h+1 rows for an h-line terminal. A
+// too-tall frame scrolls the terminal by one row, which shifts the whole UI up
+// and leaves the previous frame's last row visible at the bottom — the stale
+// 动态 row that appeared under 自选.
 func padToHeight(frame string, h int) string {
 	if h <= 0 {
-		return frame
+		return strings.TrimSuffix(frame, "\n")
 	}
+	frame = strings.TrimSuffix(frame, "\n")
 	lines := strings.Count(frame, "\n")
-	if frame != "" && !strings.HasSuffix(frame, "\n") {
+	if frame != "" {
 		lines++
 	}
 	if lines >= h {
+		// Too tall already: drop the excess rather than let the terminal scroll.
+		if lines > h {
+			frame = strings.Join(strings.Split(frame, "\n")[:h], "\n")
+		}
 		return frame
 	}
-	if !strings.HasSuffix(frame, "\n") {
-		frame += "\n"
+	if frame == "" {
+		return strings.Repeat("\n", h-1)
 	}
 	return frame + strings.Repeat("\n", h-lines)
 }

@@ -18,7 +18,9 @@ func RunUI(ctx context.Context, state State, in io.Reader, out io.Writer) error 
 	if err := CallOnce(ctx, state, "status", nil, &st); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "golder-telegram", Version)
+	// The app name leads the header, matching golder-xueqiu's 雪球 and
+	// golder-netease's 云音乐.
+	fmt.Fprintf(out, "电报  golder-telegram %s\n", Version)
 	if !st.Authorized {
 		fmt.Fprintln(out, "not signed in — run `golder-telegram login` in another terminal")
 	}

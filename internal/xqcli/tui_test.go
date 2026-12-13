@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/getan/golder-extras/internal/xqapi"
 )
@@ -128,21 +129,41 @@ func TestFramesArePaddedToTerminalHeight(t *testing.T) {
 	m.view = viewSearch
 
 	view := m.View()
-	lines := strings.Count(view, "\n")
-	if !strings.HasSuffix(view, "\n") {
-		lines++
-	}
+	// A frame is a block of lines: N newlines separate N+1 lines, whether or
+	// not the last line happens to be blank.
+	lines := strings.Count(view, "\n") + 1
 	if lines != 24 {
 		t.Fatalf("frame has %d lines, want 24:\n%q", lines, view)
 	}
 
-	// A frame already taller than the terminal is left alone.
-	tall := strings.Repeat("x\n", 30)
-	if got := padToHeight(tall, 24); got != tall {
-		t.Fatalf("padToHeight truncated a tall frame")
+	// A frame taller than the terminal is trimmed to its height: anything more
+	// scrolls the terminal and leaves the previous frame's row visible.
+	tall := strings.TrimSuffix(strings.Repeat("x\n", 30), "\n")
+	if got := padToHeight(tall, 24); strings.Count(got, "\n")+1 != 24 {
+		t.Fatalf("padToHeight did not trim a tall frame: %d lines", strings.Count(got, "\n")+1)
 	}
-	// "a\nb" has two lines; padding to 4 appends the missing two newlines.
-	if got := padToHeight("a\nb", 4); got != "a\nb\n\n\n" {
+	// "a\nb" has two lines; padding to 4 appends the missing two newlines and
+	// leaves no trailing newline, so the frame is exactly 4 rows.
+	if got := padToHeight("a\nb", 4); got != "a\nb\n\n" {
 		t.Fatalf("padToHeight = %q", got)
+	}
+	// A too-tall frame is trimmed instead of scrolling the terminal.
+	if got := padToHeight("1\n2\n3\n4\n5", 3); got != "1\n2\n3" {
+		t.Fatalf("padToHeight trim = %q", got)
+	}
+}
+
+// TestPadCellsCountsColumns: fmt's %-14s counts bytes, so a Chinese name left
+// the column short and pushed the price right.
+func TestPadCells(t *testing.T) {
+	if got := padCells("平安银行", 16); lipgloss.Width(got) != 16 {
+		t.Fatalf("padCells width = %d, want 16 (%q)", lipgloss.Width(got), got)
+	}
+	if got := padCells("abc", 6); got != "abc   " {
+		t.Fatalf("padCells = %q", got)
+	}
+	long := padCells(strings.Repeat("很长", 20), 10)
+	if lipgloss.Width(long) > 10 {
+		t.Fatalf("padCells overflowed: %q (%d)", long, lipgloss.Width(long))
 	}
 }
