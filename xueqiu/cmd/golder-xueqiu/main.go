@@ -12,10 +12,13 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"rsc.io/qr"
 
 	"github.com/getan/golder-extras/internal/daemon"
+	"github.com/getan/golder-extras/internal/qrtext"
 	"github.com/getan/golder-extras/internal/xqapi"
 	"github.com/getan/golder-extras/internal/xqcli"
 )
@@ -66,6 +69,8 @@ func run(args []string, out, errOut io.Writer) error {
 	stateDir := fs.String("state", "", "private state directory (default: ~/.local/state/golder-xueqiu)")
 	version := fs.Bool("version", false, "print the version")
 	noTUI := fs.Bool("no-tui", false, "keep the line interface instead of the full-screen TUI")
+	manualCookie := fs.Bool("cookie", false, "paste a browser cookie instead of scanning a QR code")
+	noQR := fs.Bool("no-qr", false, "same as -cookie; for terminals that cannot show a QR code")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -82,7 +87,7 @@ func run(args []string, out, errOut io.Writer) error {
 
 	switch command {
 	case "login":
-		return login(ctx, state, os.Stdin, out)
+		return login(ctx, state, os.Stdin, out, *manualCookie || *noQR)
 	case "daemon":
 		logFile, err := os.OpenFile(state.Log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 		if err != nil {
@@ -162,11 +167,70 @@ state_dir = true
 	}
 }
 
-// login asks for the session cookie a signed-in browser holds. There is no
-// account password flow on purpose: Xueqiu has no API-key mechanism, and a
-// pasted cookie is the same credential the web client uses, without storing a
-// password.
-func login(ctx context.Context, state xqcli.State, in io.Reader, out io.Writer) error {
+// login signs in with the same QR code the web page shows. The app on the
+// phone confirms it, and the session cookie lands in the terminal's jar; no
+// password ever reaches this program. --cookie keeps the old paste path for a
+// terminal that cannot show a code.
+func login(ctx context.Context, state xqcli.State, in io.Reader, out io.Writer, manual bool) error {
+	if manual {
+		return loginWithCookie(ctx, state, in, out)
+	}
+	q, err := xqapi.NewQRLogin()
+	if err != nil {
+		return err
+	}
+	scanURL, err := q.Generate(ctx)
+	if err != nil {
+		return fmt.Errorf("%w (if this persists, retry with --cookie)", err)
+	}
+	code, err := q.Code(scanURL)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "雪球登录：用雪球 App 扫描下面的二维码，并在手机上确认。")
+	fmt.Fprintln(out)
+	if err := qrtext.Write(out, scanURL, qr.L); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "\n（二维码较宽时可放大终端，或直接用手机打开 %s）\n\n", scanURL)
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	deadline := time.NewTimer(5 * time.Minute)
+	defer deadline.Stop()
+	last := xqapi.QRState(-1)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("二维码已过期，请重新运行 login")
+		case <-ticker.C:
+		}
+		st, err := q.Poll(ctx, code)
+		if err != nil {
+			return err
+		}
+		if st != last {
+			fmt.Fprintln(out, st.String())
+			last = st
+		}
+		switch st {
+		case xqapi.QRCancelled:
+			return fmt.Errorf("已在手机端取消登录")
+		case xqapi.QRExpired:
+			return fmt.Errorf("二维码已过期，请重新运行 login")
+		case xqapi.QRLoggedIn:
+			cookie := q.Cookie()
+			if !strings.Contains(cookie, "xq_a_token=") {
+				return fmt.Errorf("登录成功，但没有收到会话 cookie")
+			}
+			return saveSession(ctx, state, cookie, out)
+		}
+	}
+}
+
+func loginWithCookie(ctx context.Context, state xqcli.State, in io.Reader, out io.Writer) error {
 	fmt.Fprintln(out, "Xueqiu login: paste the cookie from a signed-in browser.")
 	fmt.Fprintln(out, "  xueqiu.com → DevTools → Application/Storage → Cookies → copy all as `k=v; k=v`")
 	fmt.Fprint(out, "cookie: ")
@@ -179,6 +243,13 @@ func login(ctx context.Context, state xqcli.State, in io.Reader, out io.Writer) 
 	if !strings.Contains(cookie, "xq_a_token=") {
 		return fmt.Errorf("the cookie must contain xq_a_token=…")
 	}
+	return saveSession(ctx, state, cookie, out)
+}
+
+// saveSession hands the cookie to the daemon when it is running, so the live
+// client picks it up without a restart; otherwise a daemon is started for the
+// same reason.
+func saveSession(ctx context.Context, state xqcli.State, cookie string, out io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -220,7 +291,8 @@ func stateArgs(dir string) []string {
 func usage(out io.Writer) {
 	fmt.Fprintln(out, `golder-xueqiu -- terminal Xueqiu client, controllable by Golder over MCP
 
-  golder-xueqiu login          paste a browser cookie (xq_a_token)
+  golder-xueqiu login          scan a QR code with the 雪球 App
+  golder-xueqiu login --cookie paste xq_a_token=… instead
   golder-xueqiu up             start the daemon, then open the UI
   golder-xueqiu ui             attach to a running daemon
   golder-xueqiu daemon         run the daemon in the foreground

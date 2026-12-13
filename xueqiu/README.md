@@ -4,11 +4,12 @@ Terminal Xueqiu (雪球) client. One daemon holds the session cookie and serves 
 local socket; a full-screen TUI and an MCP stdio adapter attach to it.
 
 Xueqiu has no public developer API. These are the endpoints its own web client
-calls, authenticated by the cookie from a signed-in browser, so this program
-stores a cookie and not a password.
+calls. Login uses the same QR code the web page shows: the 雪球 App confirms it,
+and this program stores the resulting session cookie, never a password.
 
 ```sh
-golder-xueqiu login      # paste xq_a_token=…; u=… from a signed-in browser
+golder-xueqiu login      # scan a QR code with the 雪球 App
+golder-xueqiu login --cookie   # fallback: paste xq_a_token=…; u=…
 golder-xueqiu up         # start the daemon, then open the TUI
 golder-xueqiu ui         # attach to a running daemon
 golder-xueqiu daemon     # run the daemon in the foreground
@@ -18,6 +19,25 @@ golder-xueqiu stop       # stop the daemon
 golder-xueqiu mcp        # MCP stdio adapter for Golder
 golder-xueqiu print-config  # print a [mcp.servers.xueqiu] table
 ```
+
+## Login
+
+`golder-xueqiu login` draws the login QR code in the terminal, polls its state
+once a second, and stores the cookie the server issues when the phone confirms:
+
+```
+雪球登录：用雪球 App 扫描下面的二维码，并在手机上确认。
+等待扫码 → 已扫码，请在手机端确认 → 登录成功
+```
+
+Two implementation details, both found by probing, are in
+`internal/xqapi/qrlogin.go`: the endpoint refuses requests without a
+`device_id` cookie (the web page sets one silently), and the session arrives as
+`Set-Cookie` on a *poll* response, so generation and polling must share one
+cookie jar.
+
+A code expires after a few minutes; rerun `login`. `--cookie` keeps the manual
+path for terminals that cannot render a QR code.
 
 ## What works without logging in
 
