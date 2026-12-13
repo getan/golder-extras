@@ -41,6 +41,7 @@ func main() {
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
 	"status": true, "stop": true, "print-config": true, "quote": true,
+	"connect": true,
 }
 
 func run(args []string, out, errOut io.Writer) error {
@@ -71,6 +72,7 @@ func run(args []string, out, errOut io.Writer) error {
 	noTUI := fs.Bool("no-tui", false, "keep the line interface instead of the full-screen TUI")
 	manualCookie := fs.Bool("cookie", false, "paste a browser cookie instead of scanning a QR code")
 	noQR := fs.Bool("no-qr", false, "same as -cookie; for terminals that cannot show a QR code")
+	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -100,6 +102,11 @@ func run(args []string, out, errOut io.Writer) error {
 		defer shutdown()
 		return xqcli.Daemon{State: state, Shutdown: shutdown}.Run(runCtx, logf)
 	case "mcp":
+		// Deliberately no daemon start here. Golder runs extensions inside its
+		// own sandbox with network denied; a daemon spawned from this process
+		// inherits that denial and every provider request fails with
+		// "operation not permitted". `connect` starts the daemon outside the
+		// sandbox instead, and this adapter only dials its socket.
 		return xqcli.NewMCPServer(state).Run(ctx, &mcp.StdioTransport{})
 	case "status":
 		var st xqcli.Status
@@ -126,6 +133,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return nil
 	case "stop":
 		return daemon.Stop(state)
+	case "connect":
+		return xqcli.ConnectGolder(ctx, state, out, *dryRun)
 	case "print-config":
 		exe, err := os.Executable()
 		if err != nil {
@@ -302,6 +311,7 @@ Flags such as --state go before positional arguments:
   golder-xueqiu quote --state DIR 600000 00700
   golder-xueqiu status         session state
   golder-xueqiu stop           stop the daemon
+  golder-xueqiu connect        register with Golder as mcp:xueqiu and enable it
   golder-xueqiu mcp            MCP stdio adapter
   golder-xueqiu print-config   print a [mcp.servers.xueqiu] table
 

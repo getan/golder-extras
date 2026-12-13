@@ -17,6 +17,7 @@ golder-xueqiu quote 600000 00700    # print quotes and exit
 golder-xueqiu status     # session state
 golder-xueqiu stop       # stop the daemon
 golder-xueqiu mcp        # MCP stdio adapter for Golder
+golder-xueqiu connect    # register with Golder as mcp:xueqiu and enable it
 golder-xueqiu print-config  # print a [mcp.servers.xueqiu] table
 ```
 
@@ -38,6 +39,34 @@ cookie jar.
 
 A code expires after a few minutes; rerun `login`. `--cookie` keeps the manual
 path for terminals that cannot render a QR code.
+
+## Connect to Golder
+
+```sh
+golder-xueqiu login
+golder-xueqiu connect
+```
+
+`connect` runs `golder mcp remove/add/enable xueqiu`, then copies the saved
+cookie into the extension's private HOME and starts the extension's daemon
+from your shell.
+
+Three constraints shape this, all discovered by testing against Golder 1.6:
+
+1. Golder runs extensions inside a sandbox confined to
+   `$GOLDER_HOME/extensions/mcp-xueqiu/home`. Pointing the adapter at your own
+   state directory with `--state` is denied at startup, and the MCP handshake
+   only sees EOF. The extension therefore keeps its own state directory.
+2. Because that directory is a copy, `connect` seeds it with your session, and
+   a fresh `login` should be followed by `connect` again.
+3. The sandbox also denies network. A daemon started by the adapter would
+   inherit that denial and every provider request would fail with "operation
+   not permitted". `connect` starts the daemon outside the sandbox instead;
+   the adapter only dials the local socket.
+
+After upgrading the binary, Golder revokes the approval (its fingerprint
+hashes the executable): run `golder mcp enable xueqiu --yes`, or just
+`golder-xueqiu connect` again.
 
 ## What works without logging in
 
