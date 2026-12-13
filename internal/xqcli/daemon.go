@@ -55,6 +55,16 @@ type timelineParams struct {
 	UserID int64 `json:"user_id,omitempty"`
 }
 
+type timelinePageParams struct {
+	MaxID int64 `json:"max_id,omitempty"`
+	Limit int   `json:"limit,omitempty"`
+}
+
+type hotCubesParams struct {
+	Profit string `json:"profit,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
 type cookieParams struct {
 	Cookie string `json:"cookie"`
 }
@@ -185,6 +195,22 @@ func handle(ctx context.Context, svc *Service, d Daemon, client *xqapi.Client, r
 			return svc.UserTimeline(ctx, p.UserID, p.Limit)
 		}
 		return svc.Timeline(ctx, p.Limit)
+	case "timeline_page":
+		var p timelinePageParams
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				return nil, err
+			}
+		}
+		return svc.TimelinePage(ctx, p.MaxID, p.Limit)
+	case "hot_cubes":
+		var p hotCubesParams
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				return nil, err
+			}
+		}
+		return svc.HotCubes(ctx, p.Profit, p.Limit)
 	case "post":
 		var p postParams
 		if err := daemon.DecodeParams(req, &p); err != nil {

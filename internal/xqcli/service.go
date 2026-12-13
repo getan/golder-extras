@@ -132,6 +132,12 @@ func (s *Service) Cube(ctx context.Context, symbol string) (xqapi.Cube, error) {
 	return s.client.CubeQuote(ctx, symbol)
 }
 
+// HotCubes lists 组合广场's ranking so a person can discover a 组合 without
+// already knowing its ZH code.
+func (s *Service) HotCubes(ctx context.Context, profit string, limit int) ([]xqapi.HotCube, error) {
+	return s.client.HotCubes(ctx, profit, limit)
+}
+
 // Holdings returns one 组合's positions.
 func (s *Service) Holdings(ctx context.Context, symbol string) ([]xqapi.Holding, error) {
 	return s.client.Holdings(ctx, symbol)
@@ -146,6 +152,18 @@ func (s *Service) Timeline(ctx context.Context, limit int) ([]xqapi.Status, erro
 		}
 	}
 	return s.client.HotTimeline(ctx, limit)
+}
+
+// TimelinePage returns one page of the same feed Timeline picks, with the
+// cursor needed to load the next one. maxID zero starts at the newest page.
+func (s *Service) TimelinePage(ctx context.Context, maxID int64, limit int) (xqapi.FeedPage, error) {
+	if s.status().LoggedIn {
+		page, err := s.client.FollowingTimelinePage(ctx, limit, maxID)
+		if err == nil && len(page.Statuses) > 0 {
+			return page, nil
+		}
+	}
+	return s.client.HotTimelinePage(ctx, limit, maxID)
 }
 
 // UserTimeline returns one person's posts.

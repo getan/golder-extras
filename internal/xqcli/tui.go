@@ -46,7 +46,15 @@ type TUI struct {
 	bars     []xqapi.Candle
 	cube     *xqapi.Cube
 	holdings []xqapi.Holding
+	hotCubes []xqapi.HotCube
+	profit   string // ranking window for 组合广场
 	feed     []xqapi.Status
+	feedNext int64
+	feedDone bool
+	feedBusy bool
+	feedSeen map[int64]bool
+	feedOpen *xqapi.Status
+	feedPos  int
 	hits     []xqapi.SymbolHit
 	message  string
 	err      error
@@ -83,6 +91,17 @@ type xqFeedMsg struct {
 	er   error
 }
 
+type xqFeedPageMsg struct {
+	page   xqapi.FeedPage
+	append bool
+	er     error
+}
+
+type xqHotCubesMsg struct {
+	list []xqapi.HotCube
+	er   error
+}
+
 type xqSearchMsg struct {
 	hits []xqapi.SymbolHit
 	er   error
@@ -108,11 +127,11 @@ func newTUI(ctx context.Context, state State) *TUI {
 	ti.Placeholder = "代码 / 名称"
 	ti.CharLimit = 64
 	ti.Prompt = "⌕ "
-	return &TUI{ctx: ctx, state: state, input: ti}
+	return &TUI{ctx: ctx, state: state, input: ti, profit: "monthly_gain", feedSeen: map[int64]bool{}}
 }
 
 func (m *TUI) Init() tea.Cmd {
-	return tea.Batch(m.loadStatus(), m.loadWatch(), m.loadFeed(), xqTick())
+	return tea.Batch(m.loadStatus(), m.loadWatch(), m.loadHotCubes(), m.loadFeedPage(0, false), xqTick())
 }
 
 func (m *TUI) loadStatus() tea.Cmd {
@@ -187,11 +206,27 @@ func (m *TUI) loadCube(symbol string) tea.Cmd {
 	}
 }
 
-func (m *TUI) loadFeed() tea.Cmd {
+// loadFeedPage fetches one page of the dynamic feed. append=false replaces the
+// list with the newest page (refresh); append=true adds the next older page.
+func (m *TUI) loadFeedPage(maxID int64, appendMode bool) tea.Cmd {
+	m.feedBusy = true
 	return func() tea.Msg {
-		var feed []xqapi.Status
-		err := CallOnce(m.ctx, m.state, "timeline", timelineParams{Limit: 20}, &feed)
-		return xqFeedMsg{feed: feed, er: err}
+		var page xqapi.FeedPage
+		err := CallOnce(m.ctx, m.state, "timeline_page",
+			timelinePageParams{MaxID: maxID, Limit: 20}, &page)
+		return xqFeedPageMsg{page: page, append: appendMode, er: err}
+	}
+}
+
+// loadHotCubes discovers 组合广场's current ranking, so the 组合 tab does not
+// require knowing a ZH code in advance.
+func (m *TUI) loadHotCubes() tea.Cmd {
+	profit := m.profit
+	return func() tea.Msg {
+		var list []xqapi.HotCube
+		err := CallOnce(m.ctx, m.state, "hot_cubes",
+			hotCubesParams{Profit: profit, Limit: 20}, &list)
+		return xqHotCubesMsg{list: list, er: err}
 	}
 }
 
@@ -233,6 +268,41 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case xqFeedMsg:
 		m.feed, m.err = msg.feed, msg.er
+		return m, nil
+	case xqFeedPageMsg:
+		m.feedBusy = false
+		if msg.er != nil {
+			m.err = msg.er
+			return m, nil
+		}
+		m.err = nil
+		if !msg.append {
+			m.feed = nil
+			m.feedSeen = map[int64]bool{}
+		}
+		added := 0
+		for _, s := range msg.page.Statuses {
+			if s.ID == 0 || m.feedSeen[s.ID] {
+				continue
+			}
+			m.feedSeen[s.ID] = true
+			m.feed = append(m.feed, s)
+			added++
+		}
+		m.feedNext = msg.page.NextMaxID
+		m.feedDone = msg.page.NextMaxID <= 0
+		switch {
+		case msg.append && added == 0:
+			m.feedDone = true
+			m.message = "没有更多动态了"
+		case msg.append:
+			m.message = fmt.Sprintf("又加载了 %d 条（共 %d 条）", added, len(m.feed))
+		default:
+			m.message = fmt.Sprintf("已刷新，%d 条动态", len(m.feed))
+		}
+		return m, nil
+	case xqHotCubesMsg:
+		m.hotCubes, m.err = msg.list, msg.er
 		return m, nil
 	case xqSearchMsg:
 		if msg.er != nil {
@@ -285,6 +355,16 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
+	case "esc":
+		if m.feedOpen != nil {
+			m.feedOpen = nil
+		} else if m.view == viewCube && m.cube != nil {
+			m.cube, m.holdings = nil, nil
+			m.cursor, m.offset = 0, 0
+		} else if m.view == viewDetail && m.detail != nil {
+			m.detail = nil
+		}
+		return m, nil
 	case "tab":
 		m.view = (m.view + 1) % viewCount
 		m.cursor, m.offset = 0, 0
@@ -300,32 +380,107 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "5":
 		m.view = viewSearch
 	case "j", "down":
+		if m.feedOpen != nil {
+			if m.feedPos < m.feedOpenMax() {
+				m.feedPos++
+			}
+			return m, nil
+		}
 		m.move(1)
+		return m, m.maybeLoadMore()
 	case "k", "up":
+		if m.feedOpen != nil {
+			if m.feedPos > 0 {
+				m.feedPos--
+			}
+			return m, nil
+		}
 		m.move(-1)
 	case "g":
+		if m.feedOpen != nil {
+			m.feedPos = 0
+			return m, nil
+		}
 		m.cursor, m.offset = 0, 0
 	case "G":
 		m.cursor = m.len() - 1
 		m.clamp()
 	case "r":
-		return m, tea.Batch(m.loadStatus(), m.loadWatch(), m.loadFeed())
+		// Refresh replaces the feed's first page; with a cursor-based feed,
+		// re-reading page one is the only honest way to pick up new posts. The
+		// message line reports what came back, so an unchanged feed is visible
+		// rather than looking like a dead key.
+		return m, m.refresh()
+	case "R":
+		// Force the next refresh to start from scratch even after "no more".
+		m.feedDone = false
+		return m, tea.Batch(m.loadFeedPage(0, false))
 	case "/":
 		m.startInput("search")
 		return m, textinput.Blink
 	case "c":
 		m.startInput("cube")
 		return m, textinput.Blink
+	case "p":
+		// Cycle the 组合广场 ranking window.
+		switch m.profit {
+		case "monthly_gain":
+			m.profit = "daily_gain"
+		case "daily_gain":
+			m.profit = "annualized_gain_rate"
+		default:
+			m.profit = "monthly_gain"
+		}
+		m.cursor, m.offset = 0, 0
+		return m, m.loadHotCubes()
 	case "enter":
 		return m, m.openCursor()
 	}
 	return m, nil
 }
 
+// maybeLoadMore asks for the next page when the cursor reaches the end of a
+// feed that still has a cursor. Without it, "infinite" would stop at 20 rows.
+func (m *TUI) maybeLoadMore() tea.Cmd {
+	if m.view != viewFeed || m.feedBusy || m.feedDone {
+		return nil
+	}
+	if m.cursor < len(m.feed)-1 {
+		return nil
+	}
+	return m.loadFeedPage(m.feedNext, true)
+}
+
 func (m *TUI) startInput(mode string) {
 	m.inputMode = mode
 	m.input.SetValue("")
 	m.input.Focus()
+}
+
+// refresh reloads what the current view actually shows, so `r` never looks
+// dead because it refreshed a tab the person is not looking at. The dynamic
+// feed always re-reads page one: a cursor feed has no "new since" query, so
+// re-reading the newest page is the only honest refresh.
+func (m *TUI) refresh() tea.Cmd {
+	cmds := []tea.Cmd{m.loadStatus()}
+	switch m.view {
+	case viewWatch:
+		cmds = append(cmds, m.loadWatch())
+	case viewCube:
+		if m.cube != nil {
+			sym := m.cube.Symbol
+			cmds = append(cmds, m.loadCube(sym))
+		} else {
+			cmds = append(cmds, m.loadHotCubes())
+		}
+	case viewFeed:
+		cmds = append(cmds, m.loadFeedPage(0, false))
+	case viewDetail:
+		if m.detail != nil {
+			cmds = append(cmds, m.loadDetail(m.detail.Symbol))
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *TUI) openCursor() tea.Cmd {
@@ -340,6 +495,19 @@ func (m *TUI) openCursor() tea.Cmd {
 	case viewSearch:
 		if m.cursor < len(m.hits) {
 			return m.loadDetail(m.hits[m.cursor].Symbol)
+		}
+	case viewFeed:
+		if m.cursor < len(m.feed) {
+			s := m.feed[m.cursor]
+			m.feedOpen = &s
+			m.feedPos = 0
+		}
+	case viewCube:
+		if m.cube != nil {
+			return nil
+		}
+		if m.cursor < len(m.hotCubes) {
+			return m.loadCube(m.hotCubes[m.cursor].Symbol)
 		}
 	}
 	return nil
@@ -388,6 +556,16 @@ func (m *TUI) list() []string {
 		out := make([]string, 0, len(m.feed))
 		for _, s := range m.feed {
 			out = append(out, fmt.Sprintf("%-14s %-8s %s", clip(s.UserName, 14), xqapi.FormatAgo(s.CreatedAt), clip(oneLine(s.Text), 60)))
+		}
+		return out
+	case viewCube:
+		if m.cube != nil {
+			return nil
+		}
+		out := make([]string, 0, len(m.hotCubes))
+		for _, c := range m.hotCubes {
+			out = append(out, fmt.Sprintf("%-8s %-16s 月 %+7.2f%%  累计 %+8.2f%%  %d人",
+				c.Symbol, clip(c.Name, 16), c.MonthlyGain, c.TotalGain, c.Followers))
 		}
 		return out
 	case viewSearch:
@@ -481,6 +659,12 @@ func (m *TUI) View() string {
 		b.WriteString(m.detailView())
 	case viewCube:
 		b.WriteString(m.cubeView())
+	case viewFeed:
+		if m.feedOpen != nil {
+			b.WriteString(m.feedOpenView())
+			break
+		}
+		fallthrough
 	default:
 		h := m.listHeight()
 		rows := m.list()
@@ -503,6 +687,21 @@ func (m *TUI) View() string {
 	if m.view == viewWatch && len(m.items) == 0 {
 		msg = "自选需要登录：golder-xueqiu login（匿名只能看行情）"
 	}
+	if m.view == viewCube && m.cube == nil {
+		msg = "组合广场 · p 切换 月/日/年化 榜单 · enter 查看组合 · c 直接输入代码"
+	}
+	if m.view == viewFeed {
+		switch {
+		case m.feedOpen != nil:
+			msg = "j/k 滚动全文 · esc 返回列表"
+		case m.feedBusy:
+			msg = "正在加载…"
+		case m.feedDone:
+			msg = "已经到底了 · R 从头再刷 · j/k 移动 · enter 看全文"
+		default:
+			msg = "j/k 移动到底部自动加载 · enter 看全文 · r 刷新"
+		}
+	}
 	if m.err != nil {
 		msg = xqErr.Render("错误: " + m.err.Error())
 	} else if m.message != "" {
@@ -523,29 +722,153 @@ func (m *TUI) detailView() string {
 		q.Current, q.Percent, q.Open, q.High, q.Low, q.LastClose)
 	fmt.Fprintf(&b, "成交额 %.0f  换手 %.2f%%  PE %.2f  PB %.2f\n",
 		q.Amount, q.Turnover, q.PeTTM, q.Pb)
-	b.WriteString(xqDim.Render("近 30 日收盘（旧→新）") + "\n")
-	limit := m.listHeight() - 5
-	if limit < 1 {
-		limit = 1
+	b.WriteString(trendChart(m.bars, min(m.width-6, 72), 8))
+	return b.String()
+}
+
+// trendChart draws closes as a small line chart: enough to see the shape of a
+// month without pretending to be a candlestick terminal.
+func trendChart(bars []xqapi.Candle, width, height int) string {
+	if len(bars) < 2 {
+		return xqDim.Render("（暂无走势数据）") + "\n"
 	}
-	for i := 0; i < len(m.bars) && i < limit; i++ {
-		bar := m.bars[i]
-		fmt.Fprintf(&b, "%s  C %.3f  %+.2f%%\n", formatTime(bar.Time), bar.Close, bar.Percent)
+	if width < 10 {
+		width = 10
+	}
+	if width > len(bars)*2 {
+		width = len(bars) * 2
+	}
+	lo, hi := bars[0].Close, bars[0].Close
+	for _, b := range bars {
+		if b.Close < lo {
+			lo = b.Close
+		}
+		if b.Close > hi {
+			hi = b.Close
+		}
+	}
+	span := hi - lo
+	if span == 0 {
+		span = 1
+	}
+	// Sample the series down to the available columns.
+	cols := make([]float64, width)
+	for x := 0; x < width; x++ {
+		idx := x * (len(bars) - 1) / max(width-1, 1)
+		cols[x] = bars[idx].Close
+	}
+	grid := make([][]rune, height)
+	for y := range grid {
+		grid[y] = make([]rune, width)
+		for x := range grid[y] {
+			grid[y][x] = ' '
+		}
+	}
+	for x, v := range cols {
+		y := int(float64(height-1) * (hi - v) / span)
+		y = max(0, min(height-1, y))
+		grid[y][x] = '•'
+		if x > 0 {
+			py := int(float64(height-1) * (hi - cols[x-1]) / span)
+			py = max(0, min(height-1, py))
+			for yy := min(py, y) + 1; yy < max(py, y); yy++ {
+				grid[yy][x] = '│'
+			}
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", xqDim.Render(fmt.Sprintf("近 %d 日收盘趋势  %.2f → %.2f  高 %.2f  低 %.2f  区间 %+.1f%%",
+		len(bars), bars[0].Close, bars[len(bars)-1].Close, hi, lo, (bars[len(bars)-1].Close/bars[0].Close-1)*100)))
+	for y := range grid {
+		label := ""
+		if y == 0 {
+			label = fmt.Sprintf("%8.2f ", hi)
+		} else if y == height-1 {
+			label = fmt.Sprintf("%8.2f ", lo)
+		} else {
+			label = "         "
+		}
+		fmt.Fprintf(&b, "%s%s\n", xqDim.Render(label), string(grid[y]))
 	}
 	return b.String()
 }
 
 func (m *TUI) cubeView() string {
 	if m.cube == nil {
-		return "按 c 输入组合代码（ZH 开头），回车查看净值与持仓\n"
+		if len(m.hotCubes) == 0 {
+			return "组合广场加载中…（需要登录；按 c 可直接输入 ZH 代码）\n"
+		}
+		return ""
 	}
 	c := *m.cube
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s\n", c.Symbol, c.Name)
 	fmt.Fprintf(&b, "净值 %.4f  日 %.2f%%  月 %.2f%%  累计 %.2f%%  年化 %.2f%%\n",
 		c.NetValue, c.DailyGain, c.MonthlyGain, c.TotalGain, c.Annualized)
+	b.WriteString(xqDim.Render("持仓") + "\n")
 	for _, h := range m.holdings {
 		fmt.Fprintf(&b, "  %-10s %-14s %6.2f%%\n", h.Symbol, clip(h.Name, 14), h.Weight)
 	}
+	if m.holdings == nil {
+		b.WriteString(xqDim.Render("  （持仓未公开或暂无调仓记录）") + "\n")
+	}
+	b.WriteString(xqDim.Render("esc 返回组合广场") + "\n")
 	return b.String()
+}
+
+func (m *TUI) feedOpenView() string {
+	s := *m.feedOpen
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  %s\n", xqTitle.Render(s.UserName), xqDim.Render(xqapi.FormatAgo(s.CreatedAt)))
+	fmt.Fprintf(&b, "%s\n\n", xqDim.Render(fmt.Sprintf("赞 %d · 回复 %d · 转发 %d", s.Likes, s.Replies, s.Retweets)))
+	// Wrap the full text to the terminal width and scroll it, so a long post is
+	// actually readable. The list only ever showed one truncated line.
+	wrap := max(m.width-2, 20)
+	var lines []string
+	for _, line := range strings.Split(s.Text, "\n") {
+		for _, chunk := range wrapRunes(line, wrap) {
+			lines = append(lines, chunk)
+		}
+	}
+	h := m.listHeight()
+	end := min(len(lines), m.feedPos+h)
+	for i := m.feedPos; i < end; i++ {
+		b.WriteString(lines[i] + "\n")
+	}
+	b.WriteString("\n" + xqDim.Render(fmt.Sprintf("第 %d–%d 行 / 共 %d 行 · j/k 滚动 · esc 返回", m.feedPos+1, end, len(lines))))
+	return b.String()
+}
+
+// feedOpenMax bounds the scroll offset so j stops at the last screen of text.
+func (m *TUI) feedOpenMax() int {
+	if m.feedOpen == nil {
+		return 0
+	}
+	wrap := max(m.width-2, 20)
+	n := 0
+	for _, line := range strings.Split(m.feedOpen.Text, "\n") {
+		n += len(wrapRunes(line, wrap))
+	}
+	return max(0, n-m.listHeight())
+}
+
+// wrapRunes splits plain text by display width in runes. It is intentionally
+// simple: a terminal line, not a styled document.
+func wrapRunes(s string, width int) []string {
+	if s == "" {
+		return []string{""}
+	}
+	var out []string
+	var cur []rune
+	for _, r := range s {
+		cur = append(cur, r)
+		if len(cur) >= width {
+			out = append(out, string(cur))
+			cur = cur[:0]
+		}
+	}
+	if len(cur) > 0 {
+		out = append(out, string(cur))
+	}
+	return out
 }

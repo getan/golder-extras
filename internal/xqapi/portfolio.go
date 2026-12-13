@@ -123,6 +123,66 @@ type Holding struct {
 	Weight float64 `json:"weight"`
 }
 
+// HotCube is one row of 组合广场. The ranking endpoint returns a partial
+// object: it carries performance figures but not holdings, which is why
+// opening one still reads CubeQuote + Holdings.
+type HotCube struct {
+	Symbol      string  `json:"symbol"`
+	Name        string  `json:"name"`
+	NetValue    float64 `json:"net_value"`
+	DailyGain   float64 `json:"daily_gain"`
+	MonthlyGain float64 `json:"monthly_gain"`
+	TotalGain   float64 `json:"total_gain"`
+	Annualized  float64 `json:"annualized_gain"`
+	Followers   int     `json:"followers_count"`
+}
+
+// HotCubes lists 组合广场's ranking, newest by the chosen window. profit is
+// "daily_gain", "monthly_gain" or "annualized_gain_rate"; anything else falls
+// back to the monthly list. This is what lets a person find a 组合 without
+// already knowing its ZH code.
+func (c *Client) HotCubes(ctx context.Context, profit string, limit int) ([]HotCube, error) {
+	switch profit {
+	case "daily_gain", "monthly_gain", "annualized_gain_rate":
+	default:
+		profit = "monthly_gain"
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	endpoint := fmt.Sprintf(
+		"https://xueqiu.com/cubes/discover/rank/cube/list.json?category=12&count=%d&market=cn&profit=%s",
+		limit, url.QueryEscape(profit))
+	var w struct {
+		List []struct {
+			Symbol      string    `json:"symbol"`
+			Name        string    `json:"name"`
+			NetValue    FlexFloat `json:"net_value"`
+			DailyGain   FlexFloat `json:"daily_gain"`
+			MonthlyGain FlexFloat `json:"monthly_gain"`
+			TotalGain   FlexFloat `json:"total_gain"`
+			Annualized  FlexFloat `json:"annualized_gain_rate"`
+			Followers   int       `json:"followers_count"`
+		} `json:"list"`
+		ResultData struct {
+			List json.RawMessage `json:"list"`
+		} `json:"result_data"`
+	}
+	if err := c.Do(ctx, "GET", endpoint, nil, &w); err != nil {
+		return nil, err
+	}
+	out := make([]HotCube, 0, len(w.List))
+	for _, v := range w.List {
+		out = append(out, HotCube{
+			Symbol: v.Symbol, Name: v.Name,
+			NetValue: v.NetValue.Float(), DailyGain: v.DailyGain.Float(),
+			MonthlyGain: v.MonthlyGain.Float(), TotalGain: v.TotalGain.Float(),
+			Annualized: v.Annualized.Float(), Followers: v.Followers,
+		})
+	}
+	return out, nil
+}
+
 // Holdings returns the current positions of one 组合.
 func (c *Client) Holdings(ctx context.Context, symbol string) ([]Holding, error) {
 	symbol = strings.ToUpper(strings.TrimSpace(symbol))

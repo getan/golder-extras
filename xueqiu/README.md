@@ -88,14 +88,32 @@ Five tabs, mouse and keyboard:
 1 自选   2 详情   3 组合   4 动态   5 搜索
 
 j/k, ↑/↓   move        enter   open the row
-/          search      c       open a 组合 (ZHxxxx)
-r          refresh     q       quit
+/          search      c       open a 组合 by ZH code
+p          cycle the 组合广场 ranking window
+r          refresh     R       restart the feed from the newest page
+q          quit        esc     back out of a detail or reader
 ```
 
 The 自选 tab lists the first watch group with batch quotes; 详情 shows the
-snapshot plus the last 30 daily closes; 组合 shows net value and positions;
-动态 shows 关注时间线 when signed in and 热门 otherwise; 搜索 resolves names and
-codes.
+snapshot plus a small close-price trend line (enough to see the shape, not a
+candlestick terminal); 组合 opens 组合广场 — the hot 组合 ranking — and Enter
+shows one 组合's net value and positions; 动态 shows 关注时间线 when signed in
+and 热门 otherwise, with Enter opening the full post in a scrollable reader;
+搜索 resolves names and codes.
+
+The dynamic feed is cursor-paged (`next_max_id`). Moving the cursor to the last
+row loads the next page automatically, and pages are de-duplicated by post id,
+so scrolling keeps going until the server stops returning a cursor. `r`
+re-reads the newest page and reports how many posts it has: an unchanged feed
+is the normal answer when nobody has posted, and the message line now says so
+instead of looking like a dead key.
+
+Two CLI commands expose the same data without the TUI:
+
+```sh
+golder-xueqiu cubes --profit daily_gain --limit 10
+golder-xueqiu feed --limit 20 --max-id 992767
+```
 
 Piped input or `--no-tui` keeps a line interface (`/quote`, `/search`, `/kline`,
 `/watch`, `/timeline`), which is what scripts and tests use.

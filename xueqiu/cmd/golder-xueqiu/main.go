@@ -31,6 +31,16 @@ type cookieArg struct {
 	Cookie string `json:"cookie"`
 }
 
+type hotCubesArg struct {
+	Profit string `json:"profit,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+type feedArg struct {
+	MaxID int64 `json:"max_id,omitempty"`
+	Limit int   `json:"limit,omitempty"`
+}
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "golder-xueqiu:", err)
@@ -41,7 +51,7 @@ func main() {
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
 	"status": true, "stop": true, "print-config": true, "quote": true,
-	"connect": true,
+	"connect": true, "cubes": true, "feed": true,
 }
 
 func run(args []string, out, errOut io.Writer) error {
@@ -73,6 +83,9 @@ func run(args []string, out, errOut io.Writer) error {
 	manualCookie := fs.Bool("cookie", false, "paste a browser cookie instead of scanning a QR code")
 	noQR := fs.Bool("no-qr", false, "same as -cookie; for terminals that cannot show a QR code")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
+	profit := fs.String("profit", "monthly_gain", "for cubes: monthly_gain, daily_gain or annualized_gain_rate")
+	limit := fs.Int("limit", 0, "for cubes/feed: how many rows")
+	maxID := fs.Int64("max-id", 0, "for feed: load the page after this cursor")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -130,6 +143,30 @@ func run(args []string, out, errOut io.Writer) error {
 			fmt.Fprintf(out, "%-10s %-12s %10.3f %8.2f %12.0f\n",
 				q.Symbol, clip(q.Name, 12), q.Current, q.Percent, q.Amount)
 		}
+		return nil
+	case "cubes":
+		var list []xqapi.HotCube
+		if err := xqcli.CallOnce(ctx, state, "hot_cubes",
+			hotCubesArg{Profit: *profit, Limit: *limit}, &list); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%-8s %-18s %8s %8s %8s %8s\n", "symbol", "name", "daily%", "month%", "total%", "followers")
+		for _, c := range list {
+			fmt.Fprintf(out, "%-8s %-18s %8.2f %8.2f %8.2f %8d\n",
+				c.Symbol, clip(c.Name, 18), c.DailyGain, c.MonthlyGain, c.TotalGain, c.Followers)
+		}
+		return nil
+	case "feed":
+		var page xqapi.FeedPage
+		if err := xqcli.CallOnce(ctx, state, "timeline_page",
+			feedArg{MaxID: *maxID, Limit: *limit}, &page); err != nil {
+			return err
+		}
+		for _, s := range page.Statuses {
+			fmt.Fprintf(out, "[%d] %s  %s\n    %s\n", s.ID, s.UserName,
+				xqapi.FormatAgo(s.CreatedAt), oneLine(s.Text))
+		}
+		fmt.Fprintf(out, "next_max_id=%d\n", page.NextMaxID)
 		return nil
 	case "stop":
 		return daemon.Stop(state)
@@ -290,6 +327,11 @@ func clip(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
+// oneLine collapses whitespace so a multi-line post fits one table row.
+func oneLine(s string) string {
+	return clip(strings.Join(strings.Fields(s), " "), 120)
+}
+
 func stateArgs(dir string) []string {
 	if dir == "" {
 		return nil
@@ -306,6 +348,8 @@ func usage(out io.Writer) {
   golder-xueqiu ui             attach to a running daemon
   golder-xueqiu daemon         run the daemon in the foreground
   golder-xueqiu quote S…       print quotes and exit
+  golder-xueqiu cubes          discover 组合广场 (--profit, --limit)
+  golder-xueqiu feed           print one page of 动态 and its next cursor
 
 Flags such as --state go before positional arguments:
   golder-xueqiu quote --state DIR 600000 00700
