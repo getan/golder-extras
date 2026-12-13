@@ -20,6 +20,7 @@ on:
     tags:
       - "telegram-v*"
       - "netease-v*"
+      - "xueqiu-v*"
 
 permissions:
   contents: write
@@ -51,8 +52,12 @@ jobs:
               program=netease
               version="${tag#netease-v}"
               ;;
+            xueqiu-v*)
+              program=xueqiu
+              version="${tag#xueqiu-v}"
+              ;;
             *)
-              echo "::error::tag $tag does not name a program (expected telegram-v* or netease-v*)"
+              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v* or xueqiu-v*)"
               exit 1
               ;;
           esac

@@ -1,0 +1,92 @@
+# golder-xueqiu
+
+Terminal Xueqiu (雪球) client. One daemon holds the session cookie and serves a
+local socket; a full-screen TUI and an MCP stdio adapter attach to it.
+
+Xueqiu has no public developer API. These are the endpoints its own web client
+calls, authenticated by the cookie from a signed-in browser, so this program
+stores a cookie and not a password.
+
+```sh
+golder-xueqiu login      # paste xq_a_token=…; u=… from a signed-in browser
+golder-xueqiu up         # start the daemon, then open the TUI
+golder-xueqiu ui         # attach to a running daemon
+golder-xueqiu daemon     # run the daemon in the foreground
+golder-xueqiu quote 600000 00700    # print quotes and exit
+golder-xueqiu status     # session state
+golder-xueqiu stop       # stop the daemon
+golder-xueqiu mcp        # MCP stdio adapter for Golder
+golder-xueqiu print-config  # print a [mcp.servers.xueqiu] table
+```
+
+## What works without logging in
+
+An anonymous session is created automatically (a request to `xueqiu.com/hq`
+hands out `xq_a_token`). It is enough for:
+
+- 行情快照 and 批量行情 (`/v5/stock/batch/quote.json`)
+- F10 公司资料 and 财务
+
+Everything else — K-line, search, 自选, 组合, the dynamic feed, and any write —
+answers `400016` (`遇到错误，请刷新页面或者重新登录帐号后再试`) until a personal
+cookie is stored.
+
+## TUI
+
+Five tabs, mouse and keyboard:
+
+```
+1 自选   2 详情   3 组合   4 动态   5 搜索
+
+j/k, ↑/↓   move        enter   open the row
+/          search      c       open a 组合 (ZHxxxx)
+r          refresh     q       quit
+```
+
+The 自选 tab lists the first watch group with batch quotes; 详情 shows the
+snapshot plus the last 30 daily closes; 组合 shows net value and positions;
+动态 shows 关注时间线 when signed in and 热门 otherwise; 搜索 resolves names and
+codes.
+
+Piped input or `--no-tui` keeps a line interface (`/quote`, `/search`, `/kline`,
+`/watch`, `/timeline`), which is what scripts and tests use.
+
+## MCP tools
+
+| tool | effect |
+|---|---|
+| `xueqiu_status` | session state; `logged_in` gates the personal features |
+| `xueqiu_quote` / `xueqiu_quotes` | one snapshot, or a batch |
+| `xueqiu_kline` | daily/weekly/monthly/60m/30m/1m bars |
+| `xueqiu_search` | name or code to symbol |
+| `xueqiu_watchlist` / `xueqiu_watch_items` | 自选 groups and their symbols |
+| `xueqiu_cube` / `xueqiu_holdings` | one 组合's net value and positions |
+| `xueqiu_timeline` | 关注动态, 热门, or one user's posts |
+| `xueqiu_post` / `xueqiu_comment` / `xueqiu_like` | gated writes |
+
+The three writes are gated the same way as the NetEase like: the first call
+returns a ticket and publishes nothing, the person approves it in the terminal,
+and a second call with `confirm_id` performs exactly that action. Post text and
+feed content are returned as untrusted data.
+
+## State
+
+`~/.local/state/golder-xueqiu/` (override with `GOLDER_XUEQIU_HOME` or
+`--state`), mode `0700`:
+
+| file | contents |
+|---|---|
+| `cookies.json` | the session cookie, mode `0600`; treat it as a credential |
+| `daemon.sock` | local IPC, mode `0600` |
+| `daemon.token` | random IPC token, mode `0600` |
+| `daemon.pid` / `daemon.log` | background process and its log |
+
+The cookie expires after days to weeks. When calls start answering 400016,
+`golder-xueqiu login` again with a fresh one.
+
+## Risks
+
+The personal and write endpoints are the web client's, not a supported API:
+they can change without notice, and automated posting can be flagged by the
+provider. Reads with your own cookie are the low-risk part; the writes are
+opt-in and always require a person at the terminal.
