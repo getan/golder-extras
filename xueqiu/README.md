@@ -137,7 +137,8 @@ Piped input or `--no-tui` keeps a line interface (`/quote`, `/search`, `/kline`,
 | `xueqiu_search` | name or code to symbol |
 | `xueqiu_watchlist` / `xueqiu_watch_items` | 自选 groups and their symbols |
 | `xueqiu_cube` / `xueqiu_holdings` | one 组合's net value and positions |
-| `xueqiu_timeline` | 关注动态, 热门, or one user's posts |
+| `xueqiu_timeline` | 关注动态, 热门, or one user's posts; `full_text` fetches every body |
+| `xueqiu_post_text` | one 动态's full body by `user_id` + `id` |
 | `xueqiu_post` / `xueqiu_comment` / `xueqiu_like` | gated writes |
 
 The three writes are gated the same way as the NetEase like: the first call

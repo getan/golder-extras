@@ -207,7 +207,7 @@ args = ["mcp"]
 allowed_tools = [
   "xueqiu_status", "xueqiu_quote", "xueqiu_quotes", "xueqiu_kline",
   "xueqiu_search", "xueqiu_watchlist", "xueqiu_watch_items", "xueqiu_cube",
-  "xueqiu_holdings", "xueqiu_timeline", "xueqiu_post", "xueqiu_comment",
+  "xueqiu_holdings", "xueqiu_timeline", "xueqiu_post_text", "xueqiu_post", "xueqiu_comment",
   "xueqiu_like",
 ]
 call_timeout = "60s"

@@ -91,3 +91,58 @@ func TestWrapRunes(t *testing.T) {
 		t.Fatalf("wrap = %v", got)
 	}
 }
+
+// TestCubeListRendersEveryRow is a regression test: the tab used to call the
+// detail renderer unconditionally, which returned an empty string for the list
+// view, so 组合 showed nothing until a cube was opened (and then only one).
+func TestCubeListRendersEveryRow(t *testing.T) {
+	m := newTUI(t.Context(), State{})
+	m.width, m.height = 100, 30
+	m.view = viewCube
+	m.hotCubes = []xqapi.HotCube{
+		{Symbol: "ZH1", Name: "甲", MonthlyGain: 1.5, TotalGain: 10, Followers: 3},
+		{Symbol: "ZH2", Name: "乙", MonthlyGain: 2.5, TotalGain: 20, Followers: 4},
+		{Symbol: "ZH3", Name: "丙", MonthlyGain: 3.5, TotalGain: 30, Followers: 5},
+	}
+	view := m.View()
+	for _, want := range []string{"ZH1", "ZH2", "ZH3"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("cube list omitted %s:\n%s", want, view)
+		}
+	}
+
+	// Opening one switches to the detail, which must not contain the other rows.
+	m.cube = &xqapi.Cube{Symbol: "ZH2", Name: "乙", NetValue: 1.2}
+	detail := m.View()
+	if strings.Contains(detail, "ZH1") || !strings.Contains(detail, "ZH2") {
+		t.Fatalf("detail rendering is wrong:\n%s", detail)
+	}
+}
+
+// TestFramesArePaddedToTerminalHeight is a regression test for the stale row
+// under 搜索: Bubble Tea repaints only the cells a frame covers, so a short
+// frame after a tall one left the old row visible at the bottom.
+func TestFramesArePaddedToTerminalHeight(t *testing.T) {
+	m := newTUI(t.Context(), State{})
+	m.width, m.height = 100, 24
+	m.view = viewSearch
+
+	view := m.View()
+	lines := strings.Count(view, "\n")
+	if !strings.HasSuffix(view, "\n") {
+		lines++
+	}
+	if lines != 24 {
+		t.Fatalf("frame has %d lines, want 24:\n%q", lines, view)
+	}
+
+	// A frame already taller than the terminal is left alone.
+	tall := strings.Repeat("x\n", 30)
+	if got := padToHeight(tall, 24); got != tall {
+		t.Fatalf("padToHeight truncated a tall frame")
+	}
+	// "a\nb" has two lines; padding to 4 appends the missing two newlines.
+	if got := padToHeight("a\nb", 4); got != "a\nb\n\n\n" {
+		t.Fatalf("padToHeight = %q", got)
+	}
+}

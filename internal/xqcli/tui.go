@@ -691,7 +691,15 @@ func (m *TUI) View() string {
 	case viewDetail:
 		b.WriteString(m.detailView())
 	case viewCube:
-		b.WriteString(m.cubeView())
+		// Two modes share this tab: the 组合广场 list (no cube opened) and one
+		// 组合's detail. Only the list goes through the shared row renderer;
+		// cubView used to be called unconditionally, which returned an empty
+		// string for the list and made the tab look like it held one row.
+		if m.cube != nil {
+			b.WriteString(m.cubeView())
+			break
+		}
+		fallthrough
 	case viewFeed:
 		if m.feedOpen != nil {
 			b.WriteString(m.feedOpenView())
@@ -741,7 +749,29 @@ func (m *TUI) View() string {
 		msg = xqDim.Render(m.message)
 	}
 	b.WriteString(msg)
-	return b.String()
+	// Bubble Tea only repaints the cells a frame covers. A shorter frame (for
+	// example 搜索 with no results after a tall 动态 list) therefore left the
+	// previous frame's rows visible at the bottom. Padding every frame to the
+	// terminal height makes each render self-contained.
+	return padToHeight(b.String(), m.height)
+}
+
+// padToHeight appends blank lines until the frame has exactly h lines.
+func padToHeight(frame string, h int) string {
+	if h <= 0 {
+		return frame
+	}
+	lines := strings.Count(frame, "\n")
+	if frame != "" && !strings.HasSuffix(frame, "\n") {
+		lines++
+	}
+	if lines >= h {
+		return frame
+	}
+	if !strings.HasSuffix(frame, "\n") {
+		frame += "\n"
+	}
+	return frame + strings.Repeat("\n", h-lines)
 }
 
 func (m *TUI) detailView() string {
