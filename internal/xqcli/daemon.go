@@ -58,6 +58,9 @@ type timelineParams struct {
 type timelinePageParams struct {
 	MaxID int64 `json:"max_id,omitempty"`
 	Limit int   `json:"limit,omitempty"`
+	// Source is one of following/hot/live/news/video/fund/investor/etf.
+	// Empty keeps the old behaviour: following when signed in, hot otherwise.
+	Source string `json:"source,omitempty"`
 }
 
 type hotCubesParams struct {
@@ -207,7 +210,7 @@ func handle(ctx context.Context, svc *Service, d Daemon, client *xqapi.Client, r
 				return nil, err
 			}
 		}
-		return svc.TimelinePage(ctx, p.MaxID, p.Limit)
+		return svc.TimelinePage(ctx, p.Source, p.MaxID, p.Limit)
 	case "hot_cubes":
 		var p hotCubesParams
 		if len(req.Params) > 0 {

@@ -55,6 +55,7 @@ type TUI struct {
 	feedSeen map[int64]bool
 	feedOpen *xqapi.Status
 	feedPos  int
+	feedSrc  xqapi.FeedSource
 	hits     []xqapi.SymbolHit
 	message  string
 	err      error
@@ -94,6 +95,7 @@ type xqFeedMsg struct {
 type xqFeedPageMsg struct {
 	page   xqapi.FeedPage
 	append bool
+	source xqapi.FeedSource
 	er     error
 }
 
@@ -133,7 +135,8 @@ func newTUI(ctx context.Context, state State) *TUI {
 	ti.Placeholder = "代码 / 名称"
 	ti.CharLimit = 64
 	ti.Prompt = "⌕ "
-	return &TUI{ctx: ctx, state: state, input: ti, profit: "monthly_gain", feedSeen: map[int64]bool{}}
+	return &TUI{ctx: ctx, state: state, input: ti, profit: "monthly_gain",
+		feedSeen: map[int64]bool{}, feedSrc: xqapi.SourceFollowing}
 }
 
 func (m *TUI) Init() tea.Cmd {
@@ -216,12 +219,36 @@ func (m *TUI) loadCube(symbol string) tea.Cmd {
 // list with the newest page (refresh); append=true adds the next older page.
 func (m *TUI) loadFeedPage(maxID int64, appendMode bool) tea.Cmd {
 	m.feedBusy = true
+	src := m.feedSrc
 	return func() tea.Msg {
 		var page xqapi.FeedPage
 		err := CallOnce(m.ctx, m.state, "timeline_page",
-			timelinePageParams{MaxID: maxID, Limit: 20}, &page)
-		return xqFeedPageMsg{page: page, append: appendMode, er: err}
+			timelinePageParams{MaxID: maxID, Limit: 20, Source: string(src)}, &page)
+		return xqFeedPageMsg{page: page, append: appendMode, source: src, er: err}
 	}
+}
+
+// setFeedSource switches the 动态 submenu tab and reloads from page one.
+func (m *TUI) setFeedSource(src xqapi.FeedSource) tea.Cmd {
+	m.feedSrc = src
+	m.feed, m.feedSeen, m.feedNext, m.feedDone = nil, map[int64]bool{}, 0, false
+	m.feedOpen, m.feedPos = nil, 0
+	m.cursor, m.offset = 0, 0
+	return m.loadFeedPage(0, false)
+}
+
+// cycleFeedSource moves through the 动态 submenu by delta, wrapping around.
+func (m *TUI) cycleFeedSource(delta int) tea.Cmd {
+	cur := 0
+	for i, s := range xqapi.FeedSources {
+		if s == m.feedSrc {
+			cur = i
+			break
+		}
+	}
+	n := len(xqapi.FeedSources)
+	next := xqapi.FeedSources[((cur+delta)%n+n)%n]
+	return m.setFeedSource(next)
 }
 
 // loadHotCubes discovers 组合广场's current ranking, so the 组合 tab does not
@@ -288,6 +315,11 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case xqFeedPageMsg:
 		m.feedBusy = false
+		// A page for a source the person already switched away from must not
+		// overwrite the newer list.
+		if msg.source != "" && msg.source != m.feedSrc {
+			return m, nil
+		}
 		if msg.er != nil {
 			m.err = msg.er
 			return m, nil
@@ -315,7 +347,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case msg.append:
 			m.message = fmt.Sprintf("又加载了 %d 条（共 %d 条）", added, len(m.feed))
 		default:
-			m.message = fmt.Sprintf("已刷新，%d 条动态", len(m.feed))
+			m.message = fmt.Sprintf("%s 已刷新，%d 条", msg.source.Label(), len(m.feed))
 		}
 		return m, nil
 	case xqHotCubesMsg:
@@ -464,6 +496,11 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.cursor, m.offset = 0, 0
 		return m, m.loadHotCubes()
+	case "s":
+		// Second-level tabs under 动态: 关注 / 热门 / 7x24 / 资讯 / 视频 / …
+		return m, m.cycleFeedSource(1)
+	case "S":
+		return m, m.cycleFeedSource(-1)
 	case "enter":
 		return m, m.openCursor()
 	}
@@ -685,6 +722,10 @@ func (m *TUI) View() string {
 
 	if m.inputMode != "" {
 		b.WriteString(m.input.View() + "\n")
+	} else if m.view == viewFeed {
+		// Second-level tabs under 动态, so the eight home-page feeds stay off
+		// the primary bar. `s` cycles them.
+		b.WriteString(m.feedSourceBar() + "\n")
 	} else {
 		b.WriteString(xqDim.Render("按 / 搜索 · c 输入组合代码 · r 刷新") + "\n")
 	}
@@ -931,6 +972,31 @@ func (m *TUI) feedOpenMax() int {
 // the terminal scrolled and the middle of a long post was never on screen.
 func (m *TUI) feedBodyRows() int {
 	return max(1, m.height-7)
+}
+
+// feedSourceBar renders the second-level 动态 tabs. It stays one line: eight
+// sources fit a normal terminal, and a bar that wraps would cost the list a
+// row on every frame.
+func (m *TUI) feedSourceBar() string {
+	var b strings.Builder
+	for i, s := range xqapi.FeedSources {
+		label := s.Label()
+		if s == m.feedSrc {
+			label = "[" + label + "]"
+		} else {
+			label = " " + label + " "
+		}
+		if i > 0 {
+			b.WriteString(" ")
+		}
+		if s == m.feedSrc {
+			b.WriteString(xqActive.Render(label))
+		} else {
+			b.WriteString(xqDim.Render(label))
+		}
+	}
+	b.WriteString(xqDim.Render("  s/S 切换来源"))
+	return clipCells(b.String(), max(m.width, 20))
 }
 
 // wrapText splits text into display-width-bounded lines, preserving explicit

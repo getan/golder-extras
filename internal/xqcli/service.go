@@ -154,16 +154,28 @@ func (s *Service) Timeline(ctx context.Context, limit int) ([]xqapi.Status, erro
 	return s.client.HotTimeline(ctx, limit)
 }
 
-// TimelinePage returns one page of the same feed Timeline picks, with the
-// cursor needed to load the next one. maxID zero starts at the newest page.
-func (s *Service) TimelinePage(ctx context.Context, maxID int64, limit int) (xqapi.FeedPage, error) {
-	if s.status().LoggedIn {
-		page, err := s.client.FollowingTimelinePage(ctx, limit, maxID)
-		if err == nil && len(page.Statuses) > 0 {
-			return page, nil
+// TimelinePage returns one page of a named feed, with the cursor needed to
+// load the next one. An empty source keeps the old behaviour: 关注 when signed
+// in, 热门 otherwise. maxID (or, for page-numbered feeds, the page) zero
+// starts at the newest page.
+func (s *Service) TimelinePage(ctx context.Context, source string, maxID int64, limit int) (xqapi.FeedPage, error) {
+	if source == "" {
+		if s.status().LoggedIn {
+			page, err := s.client.FollowingTimelinePage(ctx, limit, maxID)
+			if err == nil && len(page.Statuses) > 0 {
+				return page, nil
+			}
 		}
+		return s.client.HotTimelinePage(ctx, limit, maxID)
 	}
-	return s.client.HotTimelinePage(ctx, limit, maxID)
+	src, err := xqapi.ParseFeedSource(source)
+	if err != nil {
+		return xqapi.FeedPage{}, err
+	}
+	if src.NeedsLogin() && !s.status().LoggedIn {
+		return xqapi.FeedPage{}, fmt.Errorf("xueqiu: 关注 needs a signed-in session; run `golder-xueqiu login`")
+	}
+	return s.client.FeedPageOf(ctx, src, limit, maxID)
 }
 
 // UserTimeline returns one person's posts.

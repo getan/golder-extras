@@ -38,8 +38,9 @@ type hotCubesArg struct {
 }
 
 type feedArg struct {
-	MaxID int64 `json:"max_id,omitempty"`
-	Limit int   `json:"limit,omitempty"`
+	MaxID  int64  `json:"max_id,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 type statusArg struct {
@@ -92,6 +93,7 @@ func run(args []string, out, errOut io.Writer) error {
 	profit := fs.String("profit", "monthly_gain", "for cubes: monthly_gain, daily_gain or annualized_gain_rate")
 	limit := fs.Int("limit", 0, "for cubes/feed: how many rows")
 	maxID := fs.Int64("max-id", 0, "for feed: load the page after this cursor")
+	source := fs.String("source", "", "for feed: following, hot, live (7x24), news, video, fund, investor, etf")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -165,7 +167,7 @@ func run(args []string, out, errOut io.Writer) error {
 	case "feed":
 		var page xqapi.FeedPage
 		if err := xqcli.CallOnce(ctx, state, "timeline_page",
-			feedArg{MaxID: *maxID, Limit: *limit}, &page); err != nil {
+			feedArg{MaxID: *maxID, Limit: *limit, Source: *source}, &page); err != nil {
 			return err
 		}
 		for _, s := range page.Statuses {
@@ -398,6 +400,7 @@ func usage(out io.Writer) {
   golder-xueqiu quote S…       print quotes and exit
   golder-xueqiu cubes          discover 组合广场 (--profit, --limit)
   golder-xueqiu feed           print one page of 动态 and its next cursor
+                               (--source following|hot|live|news|video|fund|investor|etf)
   golder-xueqiu show U/ID      print one 动态's full text (user/status)
 
 Flags such as --state go before positional arguments:

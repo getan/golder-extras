@@ -116,17 +116,22 @@ func (c *Client) FollowingTimeline(ctx context.Context, limit int) ([]Status, er
 	return page.Statuses, err
 }
 
-// FollowingTimelinePage returns one page of 关注的人的动态. maxID is the
-// previous page's NextMaxID (Xueqiu calls it max_id here too).
+// FollowingTimelinePage returns one page of 关注的人的动态.
+//
+// The old /statuses/following_timeline.json now answers 404, which silently
+// made every 动态 view fall back to 热门. The web client's 关注 tab uses
+// /v4/statuses/home_timeline.json, whose payload is `home_timeline` plus
+// next_max_id; that is what this reads.
 func (c *Client) FollowingTimelinePage(ctx context.Context, limit int, maxID int64) (FeedPage, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
-	endpoint := "https://xueqiu.com/statuses/following_timeline.json?count=" + strconv.Itoa(limit)
+	endpoint := "https://xueqiu.com/v4/statuses/home_timeline.json?count=" + strconv.Itoa(limit)
 	if maxID > 0 {
 		endpoint += "&max_id=" + strconv.FormatInt(maxID, 10)
 	}
 	var w struct {
+		Home      []wireStatus `json:"home_timeline"`
 		Statuses  []wireStatus `json:"statuses"`
 		List      []wireStatus `json:"list"`
 		NextMaxID int64        `json:"next_max_id"`
@@ -134,7 +139,10 @@ func (c *Client) FollowingTimelinePage(ctx context.Context, limit int, maxID int
 	if err := c.Do(ctx, "GET", endpoint, nil, &w); err != nil {
 		return FeedPage{}, err
 	}
-	raw := w.Statuses
+	raw := w.Home
+	if len(raw) == 0 {
+		raw = w.Statuses
+	}
 	if len(raw) == 0 {
 		raw = w.List
 	}

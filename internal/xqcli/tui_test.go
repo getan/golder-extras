@@ -225,3 +225,31 @@ func TestPadCells(t *testing.T) {
 		t.Fatalf("padCells overflowed: %q (%d)", long, lipgloss.Width(long))
 	}
 }
+
+// TestFeedSourceBarCycles: the 动态 submenu must switch sources without
+// touching the primary tab bar.
+func TestFeedSourceBarCycles(t *testing.T) {
+	m := newTUI(t.Context(), State{})
+	m.width, m.height = 100, 24
+	m.view = viewFeed
+	if m.feedSrc != xqapi.SourceFollowing {
+		t.Fatalf("default source = %q, want following", m.feedSrc)
+	}
+	if bar := m.feedSourceBar(); !strings.Contains(bar, "[关注]") {
+		t.Fatalf("bar does not mark the active source:\n%s", bar)
+	}
+
+	_ = m.cycleFeedSource(1)
+	if m.feedSrc != xqapi.SourceHot {
+		t.Fatalf("after s: %q, want hot", m.feedSrc)
+	}
+	_ = m.cycleFeedSource(-1)
+	if m.feedSrc != xqapi.SourceFollowing {
+		t.Fatalf("after S: %q, want following", m.feedSrc)
+	}
+	// Wrapping backwards from the first tab lands on the last one.
+	_ = m.cycleFeedSource(-1)
+	if m.feedSrc != xqapi.SourceETF {
+		t.Fatalf("wrap = %q, want etf", m.feedSrc)
+	}
+}

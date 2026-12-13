@@ -97,8 +97,9 @@ q          quit        esc     back out of a detail or reader
 The 自选 tab lists the first watch group with batch quotes; 详情 shows the
 snapshot plus a small close-price trend line (enough to see the shape, not a
 candlestick terminal); 组合 opens 组合广场 — the hot 组合 ranking — and Enter
-shows one 组合's net value and positions; 动态 shows 关注时间线 when signed in
-and 热门 otherwise, with Enter opening the full post in a scrollable reader;
+shows one 组合's net value and positions; 动态 has a second-level source bar
+(关注 / 热门 / 7x24 / 资讯 / 视频 / 基金 / 达人 / ETF), switched with `s`/`S`,
+and Enter opens the full post in a scrollable reader;
 搜索 resolves names and codes.
 
 The dynamic feed is cursor-paged (`next_max_id`). Moving the cursor to the last
