@@ -29,7 +29,9 @@ func (s QRState) String() string {
 	case QRScanned:
 		return "已扫码，请在手机端确认"
 	case QRConfirmed:
-		return "登录成功"
+		// The phone-side confirmation is done, but the session is only real
+		// once weibo.com accepts it; the caller verifies before saying more.
+		return "已确认，正在换取会话"
 	case QRExpired:
 		return "二维码已过期，请重新运行 login"
 	case QRCancelled:

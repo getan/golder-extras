@@ -247,18 +247,25 @@ func saveSession(ctx context.Context, state wbcli.State, cookie string, out io.W
 		return err
 	}
 	var st wbcli.Status
-	if err := wbcli.CallOnce(ctx, state, "set_cookie", cookieArg{Cookie: cookie}, &st); err == nil {
+	if err := wbcli.CallOnce(ctx, state, "set_cookie", cookieArg{Cookie: cookie}, &st); err != nil {
+		if _, err := daemon.EnsureRunning(ctx, state, exe); err != nil {
+			return err
+		}
+		if err := wbcli.CallOnce(ctx, state, "set_cookie", cookieArg{Cookie: cookie}, &st); err != nil {
+			return err
+		}
+	}
+	// A SUB in the jar is not proof that weibo.com accepted it: the QR flow
+	// can hand back a passport session that weibo.com still treats as a
+	// visitor (ok:-100, SSO bridge 6102). Say so instead of "signed in ()".
+	if st.LoggedIn && st.Name != "" {
 		fmt.Fprintf(out, "signed in (%s)\n", st.Name)
 		return nil
 	}
-	if _, err := daemon.EnsureRunning(ctx, state, exe); err != nil {
-		return err
-	}
-	if err := wbcli.CallOnce(ctx, state, "set_cookie", cookieArg{Cookie: cookie}, &st); err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "signed in (%s)\n", st.Name)
-	return nil
+	fmt.Fprintln(out, "已收到会话 cookie，但 weibo.com 仍未认可它（仍未登录）。")
+	fmt.Fprintln(out, "推荐/热搜作为访客仍可使用；个人会话请改用浏览器 cookie：")
+	fmt.Fprintln(out, "  golder-weibo login --cookie '从浏览器复制的完整 Cookie 请求头'")
+	return fmt.Errorf("weibo: 扫码确认成功，但未能建立 weibo.com 个人会话")
 }
 
 func heat(n int64) string {

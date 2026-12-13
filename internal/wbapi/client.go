@@ -46,6 +46,11 @@ type Client struct {
 	last   time.Time
 	user   Account
 	loaded bool
+	// rawCookie is the "k=v; k=v" header sent verbatim. Weibo's SUB contains
+	// commas, and net/http's cookie serialization silently drops any cookie
+	// whose value contains one — so a jar-only client reaches the API with no
+	// session at all and every personal endpoint answers ok:-100.
+	rawCookie string
 }
 
 // Account is what the stored session says about the signed-in person.
@@ -73,6 +78,9 @@ func (c *Client) Load(ctx context.Context) error {
 		}
 		if json.Unmarshal(b, &saved) == nil && saved.Cookie != "" {
 			c.seed(saved.Cookie)
+			// Keep the saved header verbatim: re-serialising it through the jar
+			// drops SUB, whose value contains commas.
+			c.setRaw(saved.Cookie)
 			c.user = saved.User
 			c.loaded = true
 			return nil
@@ -91,6 +99,7 @@ func (c *Client) SetCookie(raw string) {
 	c.mu.Lock()
 	c.loaded = true
 	c.user = Account{}
+	c.rawCookie = strings.TrimSpace(raw)
 	c.mu.Unlock()
 }
 
@@ -117,6 +126,23 @@ func (c *Client) seed(raw string) {
 	}
 }
 
+// setRaw records a header string produced by the handshake or the jar.
+func (c *Client) setRaw(raw string) {
+	c.mu.Lock()
+	c.rawCookie = strings.TrimSpace(raw)
+	c.mu.Unlock()
+}
+
+func (c *Client) cookieHeader() string {
+	c.mu.Lock()
+	raw := c.rawCookie
+	c.mu.Unlock()
+	if raw != "" {
+		return raw
+	}
+	return c.CookieString()
+}
+
 // CookieString is the jar's current cookies in one header value.
 func (c *Client) CookieString() string {
 	seen := map[string]string{}
@@ -141,11 +167,14 @@ func (c *Client) Save() error {
 	c.mu.Lock()
 	user := c.user
 	c.mu.Unlock()
+	// Persist the exact header that is actually being sent; a jar round-trip
+	// would lose any cookie whose value contains a comma.
+	ck := c.cookieHeader()
 	b, err := json.Marshal(struct {
 		Cookie    string  `json:"cookie"`
 		User      Account `json:"user"`
 		UpdatedAt string  `json:"updated_at"`
-	}{Cookie: c.CookieString(), User: user, UpdatedAt: time.Now().Format(time.RFC3339)})
+	}{Cookie: ck, User: user, UpdatedAt: time.Now().Format(time.RFC3339)})
 	if err != nil {
 		return err
 	}
@@ -186,9 +215,13 @@ func (c *Client) BootstrapVisitor(ctx context.Context) error {
 	}
 	// Warm weibo.com so its XSRF-TOKEN cookie is present for later POSTs.
 	_, _ = c.raw(ctx, http.MethodGet, webBase+"/", nil)
-	if c.CookieString() == "" {
+	jar := c.CookieString()
+	if jar == "" {
 		return fmt.Errorf("weibo: visitor handshake set no cookies")
 	}
+	// Freeze the handshake result as the header. Rotating it through the jar on
+	// every request is what dropped values containing commas.
+	c.setRaw(jar)
 	return nil
 }
 
@@ -260,6 +293,9 @@ func (c *Client) raw(ctx context.Context, method, endpoint string, form url.Valu
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Referer", webBase+"/")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if ck := c.cookieHeader(); ck != "" {
+		req.Header.Set("Cookie", ck)
+	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
