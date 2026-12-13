@@ -718,10 +718,13 @@ func (m *TUI) View() string {
 				b.WriteString("\n")
 				continue
 			}
+			// Clip to the terminal: a row wider than the screen soft-wraps and
+			// silently doubles the frame's height, which hides rows.
+			text := clipCells(rows[i], max(m.width-2, 10))
 			if i == m.cursor {
-				b.WriteString(xqActive.Render("› "+rows[i]) + "\n")
+				b.WriteString(xqActive.Render("› "+text) + "\n")
 			} else {
-				b.WriteString("  " + rows[i] + "\n")
+				b.WriteString("  " + text + "\n")
 			}
 		}
 	}
@@ -750,7 +753,7 @@ func (m *TUI) View() string {
 	} else if m.message != "" {
 		msg = xqDim.Render(m.message)
 	}
-	b.WriteString(msg)
+	b.WriteString(clipCells(msg, max(m.width, 10)))
 	// Bubble Tea only repaints the cells a frame covers. A shorter frame (for
 	// example 搜索 with no results after a tall 动态 list) therefore left the
 	// previous frame's rows visible at the bottom. Padding every frame to the
@@ -897,21 +900,17 @@ func (m *TUI) feedOpenView() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s  %s\n", xqTitle.Render(s.UserName), xqDim.Render(xqapi.FormatAgo(s.CreatedAt)))
 	fmt.Fprintf(&b, "%s\n\n", xqDim.Render(fmt.Sprintf("赞 %d · 回复 %d · 转发 %d", s.Likes, s.Replies, s.Retweets)))
-	// Wrap the full text to the terminal width and scroll it, so a long post is
-	// actually readable. The list only ever showed one truncated line.
-	wrap := max(m.width-2, 20)
-	var lines []string
-	for _, line := range strings.Split(s.Text, "\n") {
-		for _, chunk := range wrapRunes(line, wrap) {
-			lines = append(lines, chunk)
-		}
-	}
-	h := m.listHeight()
+	// Wrap by display columns, not runes: a Chinese character is two columns,
+	// so rune-based wrapping produced lines twice as wide as the terminal. The
+	// terminal then soft-wrapped each of them again, which pushed the frame
+	// past its height and hid the middle of the post.
+	lines := wrapText(s.Text, max(m.width-2, 20))
+	h := m.feedBodyRows()
 	end := min(len(lines), m.feedPos+h)
 	for i := m.feedPos; i < end; i++ {
 		b.WriteString(lines[i] + "\n")
 	}
-	b.WriteString("\n" + xqDim.Render(fmt.Sprintf("第 %d–%d 行 / 共 %d 行 · j/k 滚动 · esc 返回", m.feedPos+1, end, len(lines))))
+	b.WriteString(xqDim.Render(fmt.Sprintf("第 %d–%d 行 / 共 %d 行 · j/k 滚动 · esc 返回", m.feedPos+1, end, len(lines))))
 	return b.String()
 }
 
@@ -920,16 +919,59 @@ func (m *TUI) feedOpenMax() int {
 	if m.feedOpen == nil {
 		return 0
 	}
-	wrap := max(m.width-2, 20)
-	n := 0
-	for _, line := range strings.Split(m.feedOpen.Text, "\n") {
-		n += len(wrapRunes(line, wrap))
-	}
-	return max(0, n-m.listHeight())
+	return max(0, len(wrapText(m.feedOpen.Text, max(m.width-2, 20)))-m.feedBodyRows())
 }
 
-// wrapRunes splits plain text by display width in runes. It is intentionally
-// simple: a terminal line, not a styled document.
+// feedBodyRows is how many body lines fit between the reader's header and its
+// scroll indicator.
+//
+// The frame is: title + tabs + hint (3), reader header name + counters + blank
+// (3), the body, and the indicator (1) — so the body gets height-7. The budget
+// used to be height-6, which made the reader one row taller than the terminal;
+// the terminal scrolled and the middle of a long post was never on screen.
+func (m *TUI) feedBodyRows() int {
+	return max(1, m.height-7)
+}
+
+// wrapText splits text into display-width-bounded lines, preserving explicit
+// newlines. It never drops characters: every rune ends up in exactly one line.
+func wrapText(s string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	var out []string
+	for _, para := range strings.Split(s, "\n") {
+		out = append(out, wrapCells(para, width)...)
+	}
+	return out
+}
+
+// wrapCells wraps one paragraph at width display columns.
+func wrapCells(s string, width int) []string {
+	if s == "" {
+		return []string{""}
+	}
+	var out []string
+	var cur strings.Builder
+	used := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if used+rw > width && used > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+			used = 0
+		}
+		cur.WriteRune(r)
+		used += rw
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// wrapRunes is kept for callers that genuinely measure in runes (the line UI's
+// fixed-width console). The TUI uses wrapText.
 func wrapRunes(s string, width int) []string {
 	if s == "" {
 		return []string{""}

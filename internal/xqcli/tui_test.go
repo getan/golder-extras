@@ -93,6 +93,64 @@ func TestWrapRunes(t *testing.T) {
 	}
 }
 
+// TestWrapTextCountsColumns is the regression test for the truncated-looking
+// reader: wrapping by runes made every line twice the terminal width for CJK
+// text, so the terminal soft-wrapped the result again and the frame outgrew
+// the screen. Lines must fit the column budget, and no character may be lost.
+func TestWrapTextCountsColumns(t *testing.T) {
+	text := strings.Repeat("中文测试", 40) + "\n第二段"
+	const width = 30
+	lines := wrapText(text, width)
+	for _, line := range lines {
+		if w := lipgloss.Width(line); w > width {
+			t.Fatalf("line is %d columns wide (budget %d): %q", w, width, line)
+		}
+	}
+	if got := strings.Join(lines, ""); got != strings.ReplaceAll(text, "\n", "") {
+		t.Fatalf("characters were lost:\n got %q", got)
+	}
+	if lines[len(lines)-1] != "第二段" {
+		t.Fatalf("explicit newline was not preserved: %q", lines[len(lines)-1])
+	}
+	if got := wrapText("", 20); len(got) != 1 || got[0] != "" {
+		t.Fatalf("empty wrap = %v", got)
+	}
+}
+
+// TestReaderFitsTheTerminal: header (3) + reader header (3) + body + indicator
+// (1) must be at most the terminal height, or the terminal scrolls and the
+// middle of a long post never appears.
+func TestReaderFitsTheTerminal(t *testing.T) {
+	m := newTUI(t.Context(), State{})
+	m.width, m.height = 80, 24
+	m.view = viewFeed
+	long := strings.Repeat("长文内容", 400)
+	m.feed = []xqapi.Status{{ID: 9, UserID: 1, Text: long, UserName: "tester"}}
+	if cmd := m.openCursor(); cmd == nil {
+		t.Fatal("opening a post should start the full-text fetch")
+	}
+
+	view := m.View()
+	if lines := strings.Count(view, "\n") + 1; lines != m.height {
+		t.Fatalf("reader frame has %d lines, want %d", lines, m.height)
+	}
+	for _, line := range strings.Split(view, "\n") {
+		if w := lipgloss.Width(line); w > m.width {
+			t.Fatalf("reader line is %d columns wide, terminal is %d: %q", w, m.width, line)
+		}
+	}
+
+	// Scrolling must reach the end of the body, not a truncated view of it.
+	m.feedPos = m.feedOpenMax()
+	if m.feedPos <= 0 {
+		t.Fatalf("a long post should be scrollable, max=%d", m.feedPos)
+	}
+	tail := m.View()
+	if !strings.Contains(tail, "共 ") {
+		t.Fatalf("scrolled view lost its position indicator")
+	}
+}
+
 // TestCubeListRendersEveryRow is a regression test: the tab used to call the
 // detail renderer unconditionally, which returned an empty string for the list
 // view, so 组合 showed nothing until a cube was opened (and then only one).
