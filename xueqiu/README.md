@@ -113,7 +113,16 @@ Two CLI commands expose the same data without the TUI:
 ```sh
 golder-xueqiu cubes --profit daily_gain --limit 10
 golder-xueqiu feed --limit 20 --max-id 992767
+golder-xueqiu show 1566609429/420845489     # full text of one post
 ```
+
+Opening a post fetches its full body, because the feed does not carry it:
+Xueqiu ships only a ~140-character `description` there (it ends with "…"), and
+`/statuses/show.json` answers `400016` even with a valid session. The body is
+server-rendered into the post page at `/{user_id}/{status_id}` as
+`SNOWMAN_STATUS = {…}`, so the reader loads that page and extracts the embedded
+JSON (brace-balanced: post text contains braces and quotes). `show` takes the
+same path or a full post URL.
 
 Piped input or `--no-tui` keeps a line interface (`/quote`, `/search`, `/kline`,
 `/watch`, `/timeline`), which is what scripts and tests use.

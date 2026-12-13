@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,6 +42,11 @@ type feedArg struct {
 	Limit int   `json:"limit,omitempty"`
 }
 
+type statusArg struct {
+	ID     int64 `json:"id"`
+	UserID int64 `json:"user_id"`
+}
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "golder-xueqiu:", err)
@@ -51,7 +57,7 @@ func main() {
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
 	"status": true, "stop": true, "print-config": true, "quote": true,
-	"connect": true, "cubes": true, "feed": true,
+	"connect": true, "cubes": true, "feed": true, "show": true,
 }
 
 func run(args []string, out, errOut io.Writer) error {
@@ -167,6 +173,22 @@ func run(args []string, out, errOut io.Writer) error {
 				xqapi.FormatAgo(s.CreatedAt), oneLine(s.Text))
 		}
 		fmt.Fprintf(out, "next_max_id=%d\n", page.NextMaxID)
+		return nil
+	case "show":
+		if fs.NArg() == 0 {
+			return fmt.Errorf("usage: golder-xueqiu show <user_id>/<status_id>  (or the post URL)")
+		}
+		userID, id, err := parsePostRef(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		var s xqapi.Status
+		if err := xqcli.CallOnce(ctx, state, "status_show",
+			statusArg{ID: id, UserID: userID}, &s); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s  %s\n", s.UserName, xqapi.FormatAgo(s.CreatedAt))
+		fmt.Fprintln(out, s.Text)
 		return nil
 	case "stop":
 		return daemon.Stop(state)
@@ -332,6 +354,32 @@ func oneLine(s string) string {
 	return clip(strings.Join(strings.Fields(s), " "), 120)
 }
 
+// parsePostRef accepts "userID/statusID" and a post URL such as
+// https://xueqiu.com/1566609429/420845489, because that is what a browser
+// shows and what a person is likely to copy.
+func parsePostRef(ref string) (userID, statusID int64, err error) {
+	ref = strings.TrimRight(strings.TrimSpace(ref), "/")
+	if i := strings.Index(ref, "?"); i >= 0 {
+		ref = ref[:i]
+	}
+	parts := strings.Split(ref, "/")
+	if len(parts) < 2 {
+		return 0, 0, fmt.Errorf("want <user_id>/<status_id> or a post URL, got %q", ref)
+	}
+	userID, err = strconv.ParseInt(parts[len(parts)-2], 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("user id in %q is not a number", ref)
+	}
+	statusID, err = strconv.ParseInt(parts[len(parts)-1], 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("status id in %q is not a number", ref)
+	}
+	if userID <= 0 || statusID <= 0 {
+		return 0, 0, fmt.Errorf("ids in %q must be positive", ref)
+	}
+	return userID, statusID, nil
+}
+
 func stateArgs(dir string) []string {
 	if dir == "" {
 		return nil
@@ -350,6 +398,7 @@ func usage(out io.Writer) {
   golder-xueqiu quote S…       print quotes and exit
   golder-xueqiu cubes          discover 组合广场 (--profit, --limit)
   golder-xueqiu feed           print one page of 动态 and its next cursor
+  golder-xueqiu show U/ID      print one 动态's full text (user/status)
 
 Flags such as --state go before positional arguments:
   golder-xueqiu quote --state DIR 600000 00700

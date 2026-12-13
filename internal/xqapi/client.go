@@ -233,6 +233,44 @@ func (c *Client) Do(ctx context.Context, method, endpoint string, form url.Value
 	return lastErr
 }
 
+// DoText fetches a page and returns its body as text. The post page is the
+// only place the full body of a long post is available: the JSON status
+// endpoints answer 400016 for it, and the feed ships a summary.
+func (c *Client) DoText(ctx context.Context, endpoint string) (string, error) {
+	if err := c.throttle(ctx); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Referer", referer)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	if ck := c.cookieHeader(); ck != "" {
+		req.Header.Set("Cookie", ck)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("xueqiu: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", fmt.Errorf("xueqiu: read: %w", err)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "", ErrLoginRequired
+	case http.StatusNotFound:
+		return "", fmt.Errorf("xueqiu: post page not found")
+	default:
+		return "", fmt.Errorf("xueqiu: http %d: %s", resp.StatusCode, snippet(raw))
+	}
+	return string(raw), nil
+}
+
 var errRateLimited = errors.New("xueqiu: rate limited")
 
 func (c *Client) doOnce(ctx context.Context, method, endpoint string, form url.Values, out any) error {

@@ -102,6 +102,12 @@ type xqHotCubesMsg struct {
 	er   error
 }
 
+type xqStatusTextMsg struct {
+	id   int64
+	text string
+	er   error
+}
+
 type xqSearchMsg struct {
 	hits []xqapi.SymbolHit
 	er   error
@@ -230,6 +236,17 @@ func (m *TUI) loadHotCubes() tea.Cmd {
 	}
 }
 
+// loadStatusText fetches one post's full body. The feed ships a provider
+// summary, so opening a post must ask for the real text; until it arrives the
+// reader shows the list copy, and on failure it keeps it and says why.
+func (m *TUI) loadStatusText(userID, id int64) tea.Cmd {
+	return func() tea.Msg {
+		var s xqapi.Status
+		err := CallOnce(m.ctx, m.state, "status_show", statusParams{ID: id, UserID: userID}, &s)
+		return xqStatusTextMsg{id: id, text: s.Text, er: err}
+	}
+}
+
 func (m *TUI) doSearch(q string) tea.Cmd {
 	return func() tea.Msg {
 		var hits []xqapi.SymbolHit
@@ -303,6 +320,20 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case xqHotCubesMsg:
 		m.hotCubes, m.err = msg.list, msg.er
+		return m, nil
+	case xqStatusTextMsg:
+		// Only replace the reader's text if the person is still looking at the
+		// same post; a slow fetch must not overwrite a newer selection.
+		if msg.er != nil {
+			m.message = "全文加载失败，显示的是摘要：" + msg.er.Error()
+			return m, nil
+		}
+		if m.feedOpen != nil && m.feedOpen.ID == msg.id {
+			m.feedOpen.Text = msg.text
+			if m.feedPos > m.feedOpenMax() {
+				m.feedPos = m.feedOpenMax()
+			}
+		}
 		return m, nil
 	case xqSearchMsg:
 		if msg.er != nil {
@@ -501,6 +532,8 @@ func (m *TUI) openCursor() tea.Cmd {
 			s := m.feed[m.cursor]
 			m.feedOpen = &s
 			m.feedPos = 0
+			// The list row is a provider summary; fetch the real body.
+			return m.loadStatusText(s.UserID, s.ID)
 		}
 	case viewCube:
 		if m.cube != nil {

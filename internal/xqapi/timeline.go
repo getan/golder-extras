@@ -2,6 +2,7 @@ package xqapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"net/url"
@@ -165,6 +166,83 @@ func (c *Client) UserTimeline(ctx context.Context, userID int64, limit int) ([]S
 		out = append(out, statusFrom(s))
 	}
 	return out, nil
+}
+
+// StatusByID fetches one post with its full text.
+//
+// The feed endpoints only ship a provider summary (a long post ends with " …"
+// after roughly 140 characters), and /statuses/show.json answers 400016 even
+// for a valid session. The full body is server-rendered into the post page as
+// `SNOWMAN_STATUS = {…}` next to the visible article, so that page is the
+// source. It needs the author's user id as well as the status id, which is why
+// the caller passes both.
+func (c *Client) StatusByID(ctx context.Context, userID, id int64) (Status, error) {
+	if id <= 0 || userID <= 0 {
+		return Status{}, fmt.Errorf("xueqiu: user id and status id are required")
+	}
+	page, err := c.DoText(ctx, fmt.Sprintf("https://xueqiu.com/%d/%d", userID, id))
+	if err != nil {
+		return Status{}, err
+	}
+	embedded, err := embeddedStatus(page)
+	if err != nil {
+		return Status{}, err
+	}
+	var w wireStatus
+	if err := json.Unmarshal(embedded, &w); err != nil {
+		return Status{}, fmt.Errorf("xueqiu: decode status page: %w", err)
+	}
+	if w.ID == 0 {
+		return Status{}, fmt.Errorf("xueqiu: status %d not found on its page", id)
+	}
+	if w.User.ID == 0 {
+		w.User.ID = userID
+	}
+	return statusFrom(w), nil
+}
+
+// embeddedStatus returns the JSON object the post page assigns to
+// SNOWMAN_STATUS. The assignment ends at `};` followed by the closing script
+// tag; a non-greedy match would truncate at the first brace pair inside the
+// object, so the scan balances braces instead of trusting a regexp.
+func embeddedStatus(page string) ([]byte, error) {
+	const marker = "SNOWMAN_STATUS"
+	i := strings.Index(page, marker)
+	if i < 0 {
+		return nil, fmt.Errorf("xueqiu: post page has no embedded status")
+	}
+	start := strings.IndexByte(page[i:], '{')
+	if start < 0 {
+		return nil, fmt.Errorf("xueqiu: embedded status has no object")
+	}
+	start += i
+	depth, inString, escaped := 0, false, false
+	for j := start; j < len(page); j++ {
+		ch := page[j]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case ch == '\\':
+				escaped = true
+			case ch == '"':
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return []byte(page[start : j+1]), nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("xueqiu: embedded status is not closed")
 }
 
 // Post publishes one 动态 as the signed-in account. This is a remote write:

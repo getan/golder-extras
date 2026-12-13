@@ -171,6 +171,12 @@ func (s *Service) UserTimeline(ctx context.Context, userID int64, limit int) ([]
 	return s.client.UserTimeline(ctx, userID, limit)
 }
 
+// Status returns one post with its full text. The page path needs the author's
+// user id as well as the status id.
+func (s *Service) Status(ctx context.Context, userID, id int64) (xqapi.Status, error) {
+	return s.client.StatusByID(ctx, userID, id)
+}
+
 // Post is gated: the first call only registers a ticket.
 func (s *Service) Post(ctx context.Context, text, confirmID string) (any, error) {
 	text = strings.TrimSpace(text)

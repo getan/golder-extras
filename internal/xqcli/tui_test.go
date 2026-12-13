@@ -48,8 +48,11 @@ func TestFeedOpenShowsFullText(t *testing.T) {
 	m.feed = []xqapi.Status{{ID: 9, Text: long, UserName: "tester"}}
 	m.view = viewFeed
 
-	if cmd := m.openCursor(); cmd != nil {
-		t.Fatal("opening a local post should not fetch")
+	// Opening now kicks off a full-text fetch: the feed row is a provider
+	// summary, so the reader shows it immediately and replaces it when the
+	// page arrives. The reader must still render the entry's own text.
+	if cmd := m.openCursor(); cmd == nil {
+		t.Fatal("opening a post should start the full-text fetch")
 	}
 	if m.feedOpen == nil || m.feedOpen.Text != long {
 		t.Fatal("enter did not open the full post")

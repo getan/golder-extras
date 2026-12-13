@@ -65,6 +65,11 @@ type hotCubesParams struct {
 	Limit  int    `json:"limit,omitempty"`
 }
 
+type statusParams struct {
+	ID     int64 `json:"id"`
+	UserID int64 `json:"user_id"`
+}
+
 type cookieParams struct {
 	Cookie string `json:"cookie"`
 }
@@ -211,6 +216,12 @@ func handle(ctx context.Context, svc *Service, d Daemon, client *xqapi.Client, r
 			}
 		}
 		return svc.HotCubes(ctx, p.Profit, p.Limit)
+	case "status_show":
+		var p statusParams
+		if err := daemon.DecodeParams(req, &p); err != nil {
+			return nil, err
+		}
+		return svc.Status(ctx, p.UserID, p.ID)
 	case "post":
 		var p postParams
 		if err := daemon.DecodeParams(req, &p); err != nil {
