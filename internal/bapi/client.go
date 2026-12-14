@@ -89,8 +89,26 @@ func (c *Client) seed(saved []*http.Cookie) {
 		if err != nil {
 			continue
 		}
-		c.http.Jar.SetCookies(u, saved)
+		c.http.Jar.SetCookies(u, hostNeutral(saved))
 	}
+}
+
+// hostNeutral strips the scope a cookie was collected with. cookiejar silently
+// drops a cookie whose Domain does not match the URL it is being set for, so
+// replanting a passport-scoped SESSDATA onto api.bilibili.com used to do
+// nothing — the jar then sent no session, nav answered "not logged in", and a
+// fresh scan looked worthless. Saving is unaffected: Save reads through
+// CookieString, which already walks every host.
+func hostNeutral(saved []*http.Cookie) []*http.Cookie {
+	out := make([]*http.Cookie, 0, len(saved))
+	for _, ck := range saved {
+		cp := *ck
+		cp.Domain = ""
+		cp.Expires = time.Time{}
+		cp.RawExpires = ""
+		out = append(out, &cp)
+	}
+	return out
 }
 
 // reseedAllHosts copies whatever the jar has collected onto every host this
