@@ -109,29 +109,15 @@ func describeStream(s bapi.Stream) string {
 
 // videoOutput picks the inline video renderer for this terminal.
 //
-// Precedence: GOLDER_BILI_VO (so a person can force gpu/kitty/tct), then a
-// terminal known to implement the Kitty graphics protocol, then tct.
-//
-// Ghostty exports GHOSTTY_BIN_DIR/GHOSTTY_RESOURCES_DIR even when another
-// multiplexer owns TERM_PROGRAM, which is exactly the case here (TERM_PROGRAM
-// says TUIOS but the frames go to Ghostty). Terminals that only speak
-// xterm-256color keep tct: kitty graphics would paint nothing there.
+// GOLDER_BILI_VO wins, then tct. Auto-detecting kitty was wrong: this stack
+// (Ghostty under TUIOS) answers the Kitty graphics capability query with OK and
+// then renders nothing — not with direct transmission, not with shared memory,
+// not even for a compliant 96x48 RGBA test image. A protocol reply is therefore
+// not evidence that pixels will appear, and guessing kitty produced a black
+// pane with sound. kitty stays available, but only when a person names it.
 func videoOutput() string {
 	if v := strings.TrimSpace(os.Getenv("GOLDER_BILI_VO")); v != "" {
 		return v
-	}
-	if os.Getenv("GHOSTTY_BIN_DIR") != "" || os.Getenv("GHOSTTY_RESOURCES_DIR") != "" {
-		return "kitty"
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("TERM_PROGRAM"))) {
-	case "ghostty", "kitty", "wezterm":
-		return "kitty"
-	}
-	term := strings.ToLower(os.Getenv("TERM"))
-	for _, name := range []string{"kitty", "ghostty", "wezterm"} {
-		if strings.Contains(term, name) {
-			return "kitty"
-		}
 	}
 	return "tct"
 }
