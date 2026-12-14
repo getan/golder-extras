@@ -1,0 +1,52 @@
+package bcli
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/getan/golder-extras/internal/bapi"
+)
+
+// TestMPVArgsKeepBothStreams: DASH serves video and audio separately, and the
+// audio must be bound with the same load. Dropping --audio-file is exactly the
+// "picture but no sound" bug.
+func TestMPVArgsKeepBothStreams(t *testing.T) {
+	s := bapi.Stream{
+		VideoURL: "https://cdn/video.m4s",
+		AudioURL: "https://cdn/audio.m4s",
+		Width:    852, Height: 480, Codecs: "avc1.64001F",
+	}
+	args := mpvArgs(s, "Title (480p)")
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--audio-file=https://cdn/audio.m4s") {
+		t.Fatalf("audio track missing: %s", joined)
+	}
+	if args[len(args)-1] != "https://cdn/video.m4s" {
+		t.Fatalf("video URL must be the last argument: %v", args)
+	}
+	if !strings.Contains(joined, "--vo=tct") {
+		t.Fatalf("tct is the only working inline output: %s", joined)
+	}
+}
+
+// TestMPVArgsWithoutAudio: an audio-less stream must not pass an empty
+// --audio-file, which mpv would treat as a broken input.
+func TestMPVArgsWithoutAudio(t *testing.T) {
+	args := mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, "")
+	for _, a := range args {
+		if strings.HasPrefix(a, "--audio-file=") {
+			t.Fatalf("empty audio option leaked: %v", args)
+		}
+	}
+}
+
+// TestTitleFor: the mpv title is the cleaned video title plus its real height.
+func TestTitleFor(t *testing.T) {
+	got := TitleFor(NowPlaying{Title: `<em>原神</em> PV`, Height: 480})
+	if got != "原神 PV (480p)" {
+		t.Fatalf("TitleFor = %q", got)
+	}
+	if flat := TitleFor(NowPlaying{Title: "x"}); flat != "x" {
+		t.Fatalf("height-less title = %q", flat)
+	}
+}

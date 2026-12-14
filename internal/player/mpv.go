@@ -35,22 +35,14 @@ type mpvBackend struct {
 	closed  bool
 }
 
-func newMPV(ctx context.Context, path, socketHint string, video bool) (*mpvBackend, error) {
+func newMPV(ctx context.Context, path, socketHint string) (*mpvBackend, error) {
 	socket := socketHint
 	if socket == "" {
 		socket = filepath.Join(os.TempDir(), fmt.Sprintf("golder-netease-%d.sock", os.Getpid()))
 	}
 	_ = os.Remove(socket)
-	args := []string{"--idle=yes", "--input-ipc-server=" + socket, "--really-quiet"}
-	if video {
-		// vo=tct draws true-colour ANSI blocks, the only inline video that
-		// survives TUIOS (kitty graphics answers the protocol query but never
-		// paints). clock stays on: audio must follow the video stream.
-		args = append(args, "--vo=tct", "--force-window=no")
-	} else {
-		args = append(args, "--no-video")
-	}
-	cmd := exec.Command(path, args...)
+	cmd := exec.Command(path, "--idle=yes", "--no-video",
+		"--input-ipc-server="+socket, "--really-quiet")
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start mpv: %w", err)
 	}
@@ -198,18 +190,6 @@ func (p *mpvBackend) readLoop() {
 func (p *mpvBackend) Play(ctx context.Context, t Track) error {
 	if t.URL == "" {
 		return fmt.Errorf("track %d has no playable URL", t.ID)
-	}
-	// A DASH source is two URLs. The audio option must be set before the
-	// loadfile so mpv binds both streams on the first load instead of
-	// starting silent and getting audio a beat later.
-	if t.AudioURL != "" {
-		if err := p.command(ctx, "set_property", "audio-files", []string{t.AudioURL}); err != nil {
-			return err
-		}
-	} else if err := p.command(ctx, "set_property", "audio-files", []string{}); err != nil {
-		// Clear a previous track's side-loaded audio; otherwise a plain URL
-		// after a DASH item keeps the previous audio track attached.
-		return err
 	}
 	if err := p.command(ctx, "loadfile", t.URL, "replace"); err != nil {
 		return err

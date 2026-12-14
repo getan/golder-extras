@@ -24,6 +24,13 @@ preference: measured on this machine, TUIOS answers the kitty graphics
 protocol's query with `OK` but never paints a pixel — `--vo=kitty` leaves the
 pane blank. `tct` renders everywhere.
 
+**Who runs mpv matters.** The daemon is started detached (`Setsid`) and its
+stdout is a log file, so an mpv child of the daemon can only lose its frames —
+in the first implementation they went into `daemon.log`, which produced sound
+with no picture. Playback therefore belongs to the process that owns the
+terminal: the TUI hands the pane to mpv with `tea.ExecProcess`, and the CLI runs
+it attached to the caller's tty. The daemon only resolves signed URLs.
+
 DASH serves video and audio as two URLs. The player side-loads the audio track
 (`audio-files`) before `loadfile`, so both streams start together and no
 muxing step is involved.

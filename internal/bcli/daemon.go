@@ -7,7 +7,6 @@ import (
 
 	"github.com/getan/golder-extras/internal/bapi"
 	"github.com/getan/golder-extras/internal/daemon"
-	"github.com/getan/golder-extras/internal/player"
 )
 
 // Daemon owns the session and the player, and serves one local socket.
@@ -36,14 +35,10 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	} else {
 		logf("session: visitor (480P; log in for higher quality)")
 	}
-	p, err := player.NewWithVideo(ctx, "", true)
-	if err != nil {
-		logf("player: %v", err)
-	}
-	svc := &Service{api: client, player: p}
-	if p != nil {
-		defer func() { _ = p.Close() }()
-	}
+	// No player here: this process is detached and its stdout is a log file,
+	// so an mpv child could only lose its frames. The terminal side owns the
+	// picture; the daemon owns the session and the URL resolution.
+	svc := &Service{api: client}
 
 	var mu sync.Mutex
 	return daemon.Serve(ctx, d.State, func(ctx context.Context, req daemon.Request) (any, error) {
@@ -95,58 +90,10 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				return nil, err
 			}
 			return map[string]any{"now": np, "stream": stream}, nil
-		case "pause":
-			if svc.player == nil {
-				return nil, fmt.Errorf("no player")
-			}
-			if err := svc.player.Pause(ctx); err != nil {
-				return nil, err
-			}
-			return svc.status(), nil
-		case "resume":
-			if svc.player == nil {
-				return nil, fmt.Errorf("no player")
-			}
-			if err := svc.player.Resume(ctx); err != nil {
-				return nil, err
-			}
-			return svc.status(), nil
-		case "stop":
-			if svc.player == nil {
-				return nil, fmt.Errorf("no player")
-			}
-			if err := svc.player.Stop(ctx); err != nil {
-				return nil, err
-			}
-			return svc.status(), nil
-		case "seek":
-			var p struct {
-				Seconds float64 `json:"seconds"`
-			}
-			if err := daemon.DecodeParams(req, &p); err != nil {
-				return nil, err
-			}
-			if svc.player == nil {
-				return nil, fmt.Errorf("no player")
-			}
-			if err := svc.player.Seek(ctx, p.Seconds); err != nil {
-				return nil, err
-			}
-			return svc.status(), nil
-		case "volume":
-			var p struct {
-				Percent int `json:"percent"`
-			}
-			if err := daemon.DecodeParams(req, &p); err != nil {
-				return nil, err
-			}
-			if svc.player == nil {
-				return nil, fmt.Errorf("no player")
-			}
-			if err := svc.player.SetVolume(ctx, p.Percent); err != nil {
-				return nil, err
-			}
-			return svc.status(), nil
+		case "pause", "resume", "stop", "seek", "volume":
+			// Playback is a terminal-side child of the UI, not a daemon
+			// concern: there is no process here to pause or seek.
+			return nil, fmt.Errorf("playback runs in the terminal (golder-bili ui or play), not in the daemon")
 		case "set_cookie":
 			var p struct {
 				Cookie string `json:"cookie"`
@@ -156,9 +103,6 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			}
 			return svc.SetCookie(ctx, p.Cookie)
 		case "shutdown":
-			if svc.player != nil {
-				_ = svc.player.Stop(ctx)
-			}
 			if d.Shutdown != nil {
 				d.Shutdown()
 			}

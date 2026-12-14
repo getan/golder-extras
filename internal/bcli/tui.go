@@ -58,6 +58,23 @@ type actionMsg struct {
 	er error
 }
 
+// playbackMsg carries the tea.Cmd that hands the terminal to mpv. It is a
+// message rather than a direct return because resolution happens in a command
+// (off the UI goroutine) and only the resulting message may start a process
+// that takes over the tty.
+type playbackMsg struct {
+	res  Resolution
+	exec tea.Cmd
+}
+
+type playFailedMsg struct{ er error }
+
+// playDoneMsg returns from mpv: the video ended, or the person quit it.
+type playDoneMsg struct {
+	now NowPlaying
+	er  error
+}
+
 type tickMsg time.Time
 
 func tick() tea.Cmd {
@@ -107,8 +124,9 @@ func (m *TUI) load(v int) tea.Cmd {
 	}
 }
 
-// play resolves and starts the selected video. The resolve happens in the
-// daemon, so a refusal there leaves whatever is playing untouched.
+// play resolves the selected video through the daemon, then hands the picture
+// to this terminal: the daemon is detached and cannot paint, so the mpv child
+// must belong to the process that owns the pane.
 func (m *TUI) play(i int) tea.Cmd {
 	list := m.list(m.view)
 	if i < 0 || i >= len(list) {
@@ -117,9 +135,21 @@ func (m *TUI) play(i int) tea.Cmd {
 	bvid := list[i].ID
 	m.msg = "正在解析…"
 	return func() tea.Msg {
-		var st Status
-		err := CallOnce(m.ctx, m.state, "play", map[string]string{"bvid": bvid}, &st)
-		return actionMsg{st: st, er: err}
+		var res Resolution
+		if err := CallOnce(m.ctx, m.state, "resolve",
+			map[string]string{"bvid": bvid}, &res); err != nil {
+			return playFailedMsg{er: err}
+		}
+		cmd, err := PlayCommand(res.Stream, TitleFor(res.Now))
+		if err != nil {
+			return playFailedMsg{er: err}
+		}
+		// ExecProcess suspends the TUI, runs mpv on the pane's tty, and
+		// resumes the UI when it exits. That handoff is what puts the frames
+		// on screen.
+		return playbackMsg{res: res, exec: tea.ExecProcess(cmd, func(err error) tea.Msg {
+			return playDoneMsg{now: res.Now, er: err}
+		})}
 	}
 }
 
@@ -174,6 +204,22 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.err = nil
 			m.msg = ""
+		}
+		return m, m.refreshStatus()
+	case playbackMsg:
+		m.status.Now = &msg.res.Now
+		m.msg = fmt.Sprintf("播放中：%s", TitleFor(msg.res.Now))
+		return m, msg.exec
+	case playFailedMsg:
+		m.err, m.msg = msg.er, ""
+		return m, nil
+	case playDoneMsg:
+		m.status.Now = &msg.now
+		if msg.er != nil {
+			m.err, m.msg = msg.er, ""
+		} else {
+			m.err = nil
+			m.msg = "已停止"
 		}
 		return m, m.refreshStatus()
 	case tickMsg:
@@ -235,18 +281,10 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		return m, m.play(m.cursor)
 	case " ":
-		if m.status.Playing {
-			return m, m.call("pause", nil)
-		}
-		return m, m.call("resume", nil)
-	case "=", "+":
-		return m, m.call("volume", map[string]int{"percent": clampVol(m.status.Volume + 5)})
-	case "-":
-		return m, m.call("volume", map[string]int{"percent": clampVol(m.status.Volume - 5)})
-	case "left":
-		return m, m.call("seek", map[string]float64{"seconds": max(0, m.status.Position-5)})
-	case "right":
-		return m, m.call("seek", map[string]float64{"seconds": m.status.Position + 5})
+		// Playback is an mpv child of this process now, and mpv owns its own
+		// keyboard while it runs: space/seek/volume are handled inside it, not
+		// here. Saying so beats a key that silently does nothing.
+		m.msg = "播放中：空格/←→/音量由 mpv 接管，按 q 或 esc 退出播放"
 	}
 	return m, nil
 }
@@ -380,7 +418,7 @@ func (m *TUI) playLine() string {
 	if m.status.Now == nil {
 		return ""
 	}
-	return fmt.Sprintf("%dp · %s", m.status.Now.Height, bapi.FormatDuration(int(m.status.Position)))
+	return fmt.Sprintf("%dp", m.status.Now.Height)
 }
 
 func (m *TUI) rowText(v bapi.Video) string {

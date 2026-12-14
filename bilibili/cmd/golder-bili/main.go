@@ -100,8 +100,10 @@ func run(args []string, out, errOut io.Writer) error {
 		if err := bcli.CallOnce(ctx, state, "status", nil, &st); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "logged_in=%v visitor=%v playing=%v pos=%.0fs backend=%s\n",
-			st.LoggedIn, st.Visitor, st.Playing, st.Position, st.Backend)
+		// Playback is a child of the terminal, not of the daemon, so status
+		// reports the session and the last resolution; "is it playing" is a
+		// question only the process that started mpv can answer.
+		fmt.Fprintf(out, "logged_in=%v visitor=%v\n", st.LoggedIn, st.Visitor)
 		if st.Now != nil {
 			fmt.Fprintf(out, "now: %s (%dp) %s\n", st.Now.Title, st.Now.Height, st.Now.Bvid)
 		}
@@ -130,15 +132,20 @@ func run(args []string, out, errOut io.Writer) error {
 		if bvid == "" {
 			return fmt.Errorf("usage: golder-bili play <bvid> [--page N]")
 		}
-		var st bcli.Status
-		if err := bcli.CallOnce(ctx, state, "play",
-			map[string]string{"bvid": bvid, "page": *page}, &st); err != nil {
+		// Resolve through the daemon, paint here: the daemon is detached, so
+		// only this process owns the terminal the frames must land in.
+		var res bcli.Resolution
+		if err := bcli.CallOnce(ctx, state, "resolve",
+			map[string]string{"bvid": bvid, "page": *page}, &res); err != nil {
 			return err
 		}
-		if st.Now != nil {
-			fmt.Fprintf(out, "playing: %s (%dp)\n", st.Now.Title, st.Now.Height)
+		fmt.Fprintf(out, "playing: %s (%dp)\n", res.Now.Title, res.Now.Height)
+		cmd, err := bcli.PlayCommand(res.Stream, bcli.TitleFor(res.Now))
+		if err != nil {
+			return err
 		}
-		return nil
+		cmd.Stdout, cmd.Stderr = out, errOut
+		return cmd.Run()
 	case "stop":
 		return daemon.Stop(state)
 	case "connect":

@@ -59,7 +59,7 @@ func NewMCPServer(state State) *mcpsrv.Server {
 			return got, err
 		})
 	read("bili_info",
-		"Resolve one video's parts and stream quality without starting playback. Use it to check a bvid before bili_play.",
+		"Resolve one video's parts and stream quality without starting playback. Playback itself needs a terminal: the daemon cannot paint, so an agent can resolve and report but only the person's own terminal can show the picture.",
 		bvidSchema, func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var p struct {
 				Bvid string `json:"bvid"`

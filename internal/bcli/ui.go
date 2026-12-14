@@ -60,7 +60,7 @@ func RunLineUI(ctx context.Context, state State, in io.Reader, out io.Writer) er
 				fmt.Fprintln(out, "error:", err)
 				continue
 			}
-			fmt.Fprintf(out, "logged_in=%v playing=%v pos=%.0fs\n", s2.LoggedIn, s2.Playing, s2.Position)
+			fmt.Fprintf(out, "logged_in=%v\n", s2.LoggedIn)
 			if s2.Now != nil {
 				fmt.Fprintf(out, "now: %s (%dp)\n", s2.Now.Title, s2.Now.Height)
 			}
