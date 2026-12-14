@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http/cookiejar"
 	"strings"
 	"time"
 
 	"github.com/go-musicfox/netease-music/service"
+	"github.com/go-musicfox/netease-music/util"
 )
 
 // QRLogin runs the QR flow to completion, printing the code each time it is
@@ -18,13 +20,32 @@ import (
 // The upstream library exposes both halves (GetKey, CheckQR) but no loop: the
 // polling, the expiry, and the decision of what "801" means are this program's.
 func (c *Client) QRLogin(ctx context.Context, out io.Writer, render func(string) error) error {
+	// A new login must start from a clean jar. NetEase answers the unikey
+	// request carried with a stale MUSIC_U with risk control (-462,
+	// "检测到您的网络环境存在风险"), which is exactly why `login` failed on a
+	// machine whose saved session had expired while a plain request succeeded.
+	// The old jar is restored on every failure path, so an aborted login never
+	// destroys a working session.
+	prev := util.GetGlobalCookieJar()
+	fresh, err := cookiejar.New(nil)
+	if err != nil {
+		return fmt.Errorf("qr login: cookie jar: %w", err)
+	}
+	util.SetGlobalCookieJar(fresh)
+	keep := false
+	defer func() {
+		if !keep {
+			util.SetGlobalCookieJar(prev)
+		}
+	}()
+
 	qr := &service.LoginQRService{}
-	code, _, loginURL, err := qr.GetKey()
+	code, body, loginURL, err := qr.GetKey()
 	if err != nil {
 		return fmt.Errorf("qr login: request key: %w", err)
 	}
 	if code != 200 || qr.UniKey == "" {
-		return fmt.Errorf("qr login: server returned %v", code)
+		return loginError(code, body)
 	}
 	fmt.Fprintln(out, "Scan this URL in the NetEase app, then confirm on the phone:")
 	fmt.Fprintln(out, "   ", loginURL)
@@ -104,9 +125,38 @@ func (c *Client) QRLogin(ctx context.Context, out io.Writer, render func(string)
 		if err := c.Save(); err != nil {
 			return fmt.Errorf("save login: %w", err)
 		}
+		keep = true
 		fmt.Fprintln(out, "logged in")
 		return nil
 	}
+}
+
+// loginError turns the provider's refusal into a sentence. -462 is risk
+// control, not a malformed request: the block text says the network
+// environment looks risky, and the honest answer is "retry later or paste a
+// browser cookie".
+func loginError(code float64, body []byte) error {
+	if code == -462 {
+		msg := blockText(body)
+		if msg == "" {
+			msg = "检测到您的网络环境存在风险，请稍后再试"
+		}
+		return fmt.Errorf("qr login: the provider's risk control refused the request (-462): %s; retry later, or use `login -cookie`", msg)
+	}
+	return fmt.Errorf("qr login: server returned %v", code)
+}
+
+// blockText pulls data.blockText out of a risk-control body, if present.
+func blockText(body []byte) string {
+	var w struct {
+		Data struct {
+			BlockText string `json:"blockText"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &w) != nil {
+		return ""
+	}
+	return strings.TrimSpace(w.Data.BlockText)
 }
 
 // qrState is the meaning of the provider's poll status, named so the loop reads
@@ -146,6 +196,10 @@ func stateOf(code int) qrState {
 	case 800:
 		return qrExpired
 	case 8821:
+		return qrRisky
+	case -462:
+		// The key request normally catches this first; a poll can still hit
+		// the same risk control mid-scan.
 		return qrRisky
 	default:
 		return qrRejected

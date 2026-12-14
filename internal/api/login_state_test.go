@@ -1,6 +1,9 @@
 package api
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestStateOfCoversTheProviderCodes pins the mapping that broke a real login:
 // 803 is the SUCCESS code, and the old loop treated every unrecognized code as
@@ -12,6 +15,9 @@ func TestStateOfCoversTheProviderCodes(t *testing.T) {
 		801:  qrWaiting,
 		800:  qrExpired,
 		8821: qrRisky,
+		// -462 is the same risk control arriving from the key request; a poll
+		// can see it too, and it must not read as an unknown error.
+		-462: qrRisky,
 		0:    qrRejected,
 		500:  qrRejected,
 		-1:   qrRejected,
@@ -20,6 +26,31 @@ func TestStateOfCoversTheProviderCodes(t *testing.T) {
 		if got := stateOf(code); got != want {
 			t.Errorf("stateOf(%d) = %v, want %v", code, got, want)
 		}
+	}
+}
+
+// TestLoginErrorExplainsRiskControl: the person saw only "server returned
+// -462", which says nothing actionable. The message must name the cause and
+// the fallback.
+func TestLoginErrorExplainsRiskControl(t *testing.T) {
+	body := []byte(`{"code":-462,"data":{"blockText":"检测到您的网络环境存在风险，请稍后再试"}}`)
+	err := loginError(-462, body)
+	if err == nil {
+		t.Fatal("no error for -462")
+	}
+	for _, want := range []string{"-462", "风险", "login -cookie"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message %q is missing %q", err, want)
+		}
+	}
+}
+
+// TestLoginErrorKeepsOtherCodesShort: a non-risk refusal still reports the
+// code rather than pretending to know a cause.
+func TestLoginErrorKeepsOtherCodesShort(t *testing.T) {
+	err := loginError(500, nil)
+	if err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("message = %v, want the code", err)
 	}
 }
 
