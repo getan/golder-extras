@@ -44,6 +44,20 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	return daemon.Serve(ctx, d.State, func(ctx context.Context, req daemon.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
+		// login runs in its own process: it saves the session and exits. This
+		// daemon loaded the jar when it started, which is usually before that
+		// scan, so without this check every later request would keep answering
+		// "visitor" from the stale in-memory jar.
+		if reloaded, err := client.ReloadIfChanged(ctx); err != nil {
+			logf("session reload: %v", err)
+		} else if reloaded {
+			if a := client.VerifyLogin(ctx); a.LoggedIn {
+				client.SetAccount(a)
+				logf("session reloaded: signed in as %s", a.Name)
+			} else {
+				logf("session reloaded: still a visitor")
+			}
+		}
 		switch req.Method {
 		case "status":
 			return svc.status(), nil

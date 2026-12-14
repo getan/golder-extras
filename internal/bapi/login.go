@@ -121,25 +121,24 @@ func (q *QRLogin) Poll(ctx context.Context, key string) (QRState, error) {
 		if !adopted {
 			q.c.reseedAllHosts()
 		}
-		// A guest SESSDATA is not a login. Ask nav who the session is; only a
-		// real account counts as confirmed. Allow a moment for the account
-		// binding to settle instead of failing on the first read.
-		var acct Account
-		for i := 0; i < 3; i++ {
-			acct = q.c.VerifyLogin(ctx)
-			if acct.LoggedIn {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return 0, ctx.Err()
-			case <-time.After(400 * time.Millisecond):
-			}
+		// Persist immediately, before nav is consulted. The phone has confirmed
+		// and the jar now holds a real session; a slow or disagreeing nav must
+		// not throw it away, because the next `up` (or a restarted daemon) reads
+		// this file. This is the fix for "login succeeded, up is still a
+		// visitor": the session used to live only in the login process's
+		// memory and vanished when it exited.
+		if err := q.c.Save(); err != nil {
+			return 0, fmt.Errorf("bilibili: save the confirmed session: %w", err)
 		}
+		// A guest SESSDATA is not a login, so confirm with nav when it answers
+		// in time. nav lags the phone by a moment; wait for it in bounded steps
+		// instead of writing off a session that nav accepts a second later.
+		acct, diag := q.c.waitForNav(ctx)
 		if !acct.LoggedIn {
-			return 0, fmt.Errorf("bilibili: the scan was confirmed but nav still reports a visitor (%s); "+
-				"try again", q.c.navDiagnostic(ctx))
+			return 0, fmt.Errorf("bilibili: the scan was confirmed and the session is saved, but nav has not "+
+				"accepted it yet (%s); run `golder-bilibili up` in a moment", diag)
 		}
+		q.c.SetAccount(acct)
 		return QRConfirmed, nil
 	case 86101:
 		return QRWaiting, nil
@@ -175,47 +174,63 @@ func (c *Client) LoginFromCookie(ctx context.Context, raw string) (Account, erro
 	return a, nil
 }
 
-// VerifyLogin asks nav who the session belongs to. Failure is not an error:
-// a visitor session is a normal state.
-func (c *Client) VerifyLogin(ctx context.Context) Account {
+// navGrace is how long a freshly confirmed scan is given to appear in nav.
+// The phone's confirmation reaches the session store before the API's nav view
+// catches up, so a single immediate read is too early.
+const navGrace = 8 * time.Second
+
+// waitForNav asks nav who the session is, re-reading for up to navGrace. It
+// returns the last reading and a description of it, so the caller can report
+// exactly what nav said instead of contradicting it.
+func (c *Client) waitForNav(ctx context.Context) (Account, string) {
+	deadline := time.Now().Add(navGrace)
+	var last Account
+	diag := "nav did not answer"
+	for {
+		last, diag = c.verifyOnce(ctx)
+		if last.LoggedIn || time.Now().After(deadline) {
+			return last, diag
+		}
+		select {
+		case <-ctx.Done():
+			return last, diag
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// verifyOnce is VerifyLogin plus the diagnostic of the same answer, so the two
+// can never disagree.
+func (c *Client) verifyOnce(ctx context.Context) (Account, string) {
 	raw, err := c.raw(ctx, http.MethodGet, c.apiBase+"/x/web-interface/nav", nil)
 	if err != nil {
-		return Account{}
+		return Account{}, "nav request failed: " + err.Error()
 	}
 	var w struct {
-		Data struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
 			IsLogin bool   `json:"isLogin"`
 			Mid     int64  `json:"mid"`
 			Uname   string `json:"uname"`
 			Level   int    `json:"level_info"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &w); err != nil || !w.Data.IsLogin {
-		return Account{}
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return Account{}, "nav answer was not JSON"
 	}
-	return Account{LoggedIn: true, UserID: w.Data.Mid, Name: w.Data.Uname,
-		Level: w.Data.Level}
+	diag := fmt.Sprintf("code %d, %q, isLogin=%v", w.Code, strings.TrimSpace(w.Message), w.Data.IsLogin)
+	if !w.Data.IsLogin {
+		return Account{}, diag
+	}
+	return Account{LoggedIn: true, UserID: w.Data.Mid, Name: w.Data.Uname, Level: w.Data.Level}, diag
 }
 
-// navDiagnostic renders what nav actually said, for a login failure the user
-// has to understand without a debugger. It reuses one request, so a diagnostic
-// never turns into a retry loop of its own.
-func (c *Client) navDiagnostic(ctx context.Context) string {
-	raw, err := c.raw(ctx, http.MethodGet, c.apiBase+"/x/web-interface/nav", nil)
-	if err != nil {
-		return "nav request failed: " + err.Error()
-	}
-	var w struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			IsLogin bool `json:"isLogin"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &w); err != nil {
-		return "nav answer was not JSON"
-	}
-	return fmt.Sprintf("code %d, %q, isLogin=%v", w.Code, strings.TrimSpace(w.Message), w.Data.IsLogin)
+// VerifyLogin asks nav who the session belongs to. Failure is not an error:
+// a visitor session is a normal state.
+func (c *Client) VerifyLogin(ctx context.Context) Account {
+	a, _ := c.verifyOnce(ctx)
+	return a
 }
 
 // sessionFromLoginURL pulls the session out of the crossDomain login URL.

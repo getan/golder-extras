@@ -52,6 +52,9 @@ type Client struct {
 	last   time.Time
 	user   Account
 	loaded bool
+	// fileSeen is the cookies.json modification time already loaded, so a
+	// login that happens after this process started can be picked up.
+	fileSeen time.Time
 	// wbi keys are cached for the process; they rotate daily.
 	mixin string
 	mixAt time.Time
@@ -81,6 +84,11 @@ func (c *Client) cookiePath() string { return filepath.Join(c.dir, "cookies.json
 
 // Load restores a saved jar. Missing means "visitor", not an error.
 func (c *Client) Load(ctx context.Context) error {
+	if info, err := os.Stat(c.cookiePath()); err == nil {
+		c.mu.Lock()
+		c.fileSeen = info.ModTime()
+		c.mu.Unlock()
+	}
 	if b, err := os.ReadFile(c.cookiePath()); err == nil {
 		var saved []*http.Cookie
 		if json.Unmarshal(b, &saved) == nil && len(saved) > 0 {
@@ -94,6 +102,40 @@ func (c *Client) Load(ctx context.Context) error {
 	}
 	c.loaded = true
 	return nil
+}
+
+// ReloadIfChanged picks up a session written after this process started.
+//
+// `login` runs in its own process and saves cookies.json; a daemon that only
+// read the file at startup kept serving the visitor session it had loaded
+// before the scan, so `up` showed a visitor even though the login succeeded.
+// The modification time is the signal, and a missing file is not a change.
+func (c *Client) ReloadIfChanged(ctx context.Context) (bool, error) {
+	info, err := os.Stat(c.cookiePath())
+	if err != nil {
+		return false, nil
+	}
+	c.mu.Lock()
+	seen := c.fileSeen
+	c.mu.Unlock()
+	if !seen.IsZero() && !info.ModTime().After(seen) {
+		return false, nil
+	}
+	b, err := os.ReadFile(c.cookiePath())
+	if err != nil {
+		return false, nil
+	}
+	var saved []*http.Cookie
+	if err := json.Unmarshal(b, &saved); err != nil || len(saved) == 0 {
+		return false, nil
+	}
+	c.seed(saved)
+	c.mu.Lock()
+	c.fileSeen = info.ModTime()
+	c.user = Account{}
+	c.loaded = true
+	c.mu.Unlock()
+	return true, nil
 }
 
 func (c *Client) seed(saved []*http.Cookie) {

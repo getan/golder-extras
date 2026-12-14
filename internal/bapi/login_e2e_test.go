@@ -28,6 +28,10 @@ type fakeTransport struct {
 	// parameters or only as a passport-host Set-Cookie.
 	sessionInURL bool
 	authHeader   string
+	// navGuestReads makes nav report a visitor for the first N reads, the way
+	// the API lags a phone confirmation by a moment.
+	navGuestReads int
+	navReads      int
 }
 
 func (f *fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -68,6 +72,10 @@ func (f *fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	case strings.Contains(r.URL.Path, "/x/web-interface/nav"):
 		ck, err := r.Cookie("SESSDATA")
 		f.authHeader = r.Header.Get("Cookie")
+		f.navReads++
+		if f.navReads <= f.navGuestReads {
+			return reply(200, `{"code":-101,"message":"账号未登录","data":{"isLogin":false}}`, nil), nil
+		}
 		if err != nil || ck.Value != f.personal {
 			return reply(200, `{"code":-101,"message":"账号未登录","data":{"isLogin":false}}`, nil), nil
 		}
@@ -138,5 +146,23 @@ func TestPollRejectsAGuestOnlySession(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "账号未登录") {
 		t.Fatalf("error should carry nav's message, got: %v", err)
+	}
+}
+
+// TestPollWaitsThroughNavLag: the phone confirms before nav's view catches up.
+// A session that nav accepts a moment later must still count as confirmed,
+// instead of failing the login and losing the cookie.
+func TestPollWaitsThroughNavLag(t *testing.T) {
+	f := &fakeTransport{personal: "personal", guestOnWeb: true, sessionInURL: true, navGuestReads: 2}
+	c := clientWithFake(t, f)
+	st, err := c.NewQRLogin().Poll(context.Background(), "k")
+	if err != nil {
+		t.Fatalf("poll should wait out the lag, got: %v", err)
+	}
+	if st != QRConfirmed {
+		t.Fatalf("state = %v, want confirmed", st)
+	}
+	if f.navReads < 3 {
+		t.Fatalf("nav reads = %d, want the poll to keep asking", f.navReads)
 	}
 }
