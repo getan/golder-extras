@@ -34,7 +34,7 @@ func (c *Client) WBI(ctx context.Context) (string, error) {
 	}
 	c.mu.Unlock()
 
-	raw, err := c.raw(ctx, http.MethodGet, apiBase+"/x/web-interface/nav", nil)
+	raw, err := c.raw(ctx, http.MethodGet, c.apiBase+"/x/web-interface/nav", nil)
 	if err != nil {
 		return "", fmt.Errorf("bilibili: fetch wbi keys: %w", err)
 	}

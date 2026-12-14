@@ -84,7 +84,7 @@ func (c *Client) Popular(ctx context.Context, count int) ([]Video, error) {
 			} `json:"list"`
 		} `json:"data"`
 	}
-	if err := c.Do(ctx, http.MethodGet, apiBase+"/x/web-interface/popular?"+q.Encode(), nil, &w); err != nil {
+	if err := c.Do(ctx, http.MethodGet, c.apiBase+"/x/web-interface/popular?"+q.Encode(), nil, &w); err != nil {
 		return nil, err
 	}
 	out := make([]Video, 0, len(w.Data.List))
@@ -136,7 +136,7 @@ func (c *Client) Search(ctx context.Context, keyword string, count int) ([]Video
 			} `json:"result"`
 		} `json:"data"`
 	}
-	if err := c.Do(ctx, http.MethodGet, apiBase+"/x/web-interface/wbi/search/type?"+q.Encode(), nil, &w); err != nil {
+	if err := c.Do(ctx, http.MethodGet, c.apiBase+"/x/web-interface/wbi/search/type?"+q.Encode(), nil, &w); err != nil {
 		return nil, err
 	}
 	out := make([]Video, 0, len(w.Data.Result))
@@ -180,7 +180,7 @@ func (c *Client) View(ctx context.Context, bvid string) (VideoDetail, error) {
 			} `json:"pages"`
 		} `json:"data"`
 	}
-	if err := c.Do(ctx, http.MethodGet, apiBase+"/x/web-interface/view?"+q.Encode(), nil, &w); err != nil {
+	if err := c.Do(ctx, http.MethodGet, c.apiBase+"/x/web-interface/view?"+q.Encode(), nil, &w); err != nil {
 		return VideoDetail{}, err
 	}
 	d := VideoDetail{
@@ -252,7 +252,7 @@ func (c *Client) PlayURLAt(ctx context.Context, bvid string, cid int64, qn int) 
 			} `json:"dash"`
 		} `json:"data"`
 	}
-	if err := c.Do(ctx, http.MethodGet, apiBase+"/x/player/playurl?"+q.Encode(), nil, &w); err != nil {
+	if err := c.Do(ctx, http.MethodGet, c.apiBase+"/x/player/playurl?"+q.Encode(), nil, &w); err != nil {
 		return Stream{}, err
 	}
 	d := w.Data.Dash

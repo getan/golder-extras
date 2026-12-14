@@ -41,6 +41,13 @@ type Client struct {
 	dir  string
 	http *http.Client
 
+	// Endpoints are fields so a test can point one client at a local server.
+	// Production always gets the constants: New is the only constructor callers
+	// use, and nothing outside this package can reach these fields.
+	apiBase     string
+	webBase     string
+	passportURL string
+
 	mu     sync.Mutex
 	last   time.Time
 	user   Account
@@ -61,7 +68,13 @@ type Account struct {
 // New returns a client whose session lives under dir.
 func New(dir string) *Client {
 	jar, _ := cookiejar.New(nil)
-	return &Client{dir: dir, http: &http.Client{Timeout: 25 * time.Second, Jar: jar}}
+	return &Client{
+		dir:         dir,
+		http:        &http.Client{Timeout: 25 * time.Second, Jar: jar},
+		apiBase:     apiBase,
+		webBase:     webBase,
+		passportURL: passportURL,
+	}
 }
 
 func (c *Client) cookiePath() string { return filepath.Join(c.dir, "cookies.json") }
@@ -84,13 +97,27 @@ func (c *Client) Load(ctx context.Context) error {
 }
 
 func (c *Client) seed(saved []*http.Cookie) {
-	for _, host := range []string{webBase, apiBase, passportURL, "https://m.bilibili.com"} {
+	for _, host := range c.hosts() {
 		u, err := url.Parse(host)
 		if err != nil {
 			continue
 		}
 		c.http.Jar.SetCookies(u, hostNeutral(saved))
 	}
+}
+
+// hosts lists every origin that shares the session cookie jar.
+func (c *Client) hosts() []string {
+	return []string{c.webBase, c.apiBase, c.passportURL, "https://m.bilibili.com"}
+}
+
+// jarAt returns the cookies the jar would send to one origin.
+func (c *Client) jarAt(origin string) []*http.Cookie {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return nil
+	}
+	return c.http.Jar.Cookies(u)
 }
 
 // hostNeutral strips the scope a cookie was collected with. cookiejar silently
@@ -160,7 +187,7 @@ func (c *Client) Save() error {
 
 func (c *Client) jarCookies() []*http.Cookie {
 	seen := map[string]*http.Cookie{}
-	for _, host := range []string{webBase, apiBase, passportURL, "https://m.bilibili.com"} {
+	for _, host := range c.hosts() {
 		u, err := url.Parse(host)
 		if err != nil {
 			continue
@@ -225,7 +252,7 @@ func (c *Client) raw(ctx context.Context, method, endpoint string, form url.Valu
 		return nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", webBase+"/")
+	req.Header.Set("Referer", c.webBase+"/")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	// No Origin header: the signed search endpoint answers -101 "账号未登录"
 	// when it is present, which the same signature without it does not. A
@@ -341,7 +368,7 @@ func unmarshalEnvelope(raw []byte, out any) error {
 // are tried because either alone has been enough to change risk behaviour on
 // the playurl endpoint.
 func (c *Client) BootstrapVisitor(ctx context.Context) error {
-	raw, err := c.raw(ctx, http.MethodGet, apiBase+"/x/frontend/finger/spi", nil)
+	raw, err := c.raw(ctx, http.MethodGet, c.apiBase+"/x/frontend/finger/spi", nil)
 	if err == nil {
 		var w struct {
 			Data struct {
@@ -358,7 +385,7 @@ func (c *Client) BootstrapVisitor(ctx context.Context) error {
 				cs = append(cs, &http.Cookie{Name: "buvid4", Value: w.Data.B4, Path: "/", Domain: ".bilibili.com"})
 			}
 			if len(cs) > 0 {
-				if u, uerr := url.Parse(webBase); uerr == nil {
+				if u, uerr := url.Parse(c.webBase); uerr == nil {
 					c.http.Jar.SetCookies(u, cs)
 				}
 			}
@@ -366,7 +393,7 @@ func (c *Client) BootstrapVisitor(ctx context.Context) error {
 	}
 	// Warm the home page: it sets buvid3/bfe_id and the __dfp fingerprint that
 	// later signed calls are checked against.
-	_, _ = c.raw(ctx, http.MethodGet, webBase+"/", nil)
+	_, _ = c.raw(ctx, http.MethodGet, c.webBase+"/", nil)
 	if !c.HasVisitor() {
 		return fmt.Errorf("bilibili: visitor handshake set no cookies")
 	}

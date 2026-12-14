@@ -46,7 +46,7 @@ func (c *Client) NewQRLogin() *QRLogin { return &QRLogin{c: c} }
 // Generate returns the qrcode key and the URL the code should encode.
 func (q *QRLogin) Generate(ctx context.Context) (key, payload string, err error) {
 	raw, err := q.c.raw(ctx, http.MethodGet,
-		passportURL+"/x/passport-login/web/qrcode/generate", nil)
+		q.c.passportURL+"/x/passport-login/web/qrcode/generate", nil)
 	if err != nil {
 		return "", "", fmt.Errorf("bilibili: qr generate: %w", err)
 	}
@@ -70,7 +70,7 @@ func (q *QRLogin) Generate(ctx context.Context) (key, payload string, err error)
 // when the jar actually holds SESSDATA: the poll can answer code 0 with the
 // session delivered on a redirect the jar has not followed yet.
 func (q *QRLogin) Poll(ctx context.Context, key string) (QRState, error) {
-	endpoint := passportURL + "/x/passport-login/web/qrcode/poll?qrcode_key=" + url.QueryEscape(key)
+	endpoint := q.c.passportURL + "/x/passport-login/web/qrcode/poll?qrcode_key=" + url.QueryEscape(key)
 	raw, err := q.c.raw(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, fmt.Errorf("bilibili: qr poll: %w", err)
@@ -109,7 +109,16 @@ func (q *QRLogin) Poll(ctx context.Context, key string) (QRState, error) {
 			}
 		}
 		if !adopted {
-			// No URL in the answer: fall back to whatever the jar collected.
+			// No session in the URL. The confirmation may still have set it as
+			// a cookie on the passport host; read that host first, because a
+			// name-based walk of the whole jar prefers the web host's guest
+			// SESSDATA and would reinstall the wrong session.
+			if got := q.c.jarAt(q.c.passportURL); len(got) > 0 {
+				q.c.adopt(got)
+				adopted = true
+			}
+		}
+		if !adopted {
 			q.c.reseedAllHosts()
 		}
 		// A guest SESSDATA is not a login. Ask nav who the session is; only a
@@ -169,7 +178,7 @@ func (c *Client) LoginFromCookie(ctx context.Context, raw string) (Account, erro
 // VerifyLogin asks nav who the session belongs to. Failure is not an error:
 // a visitor session is a normal state.
 func (c *Client) VerifyLogin(ctx context.Context) Account {
-	raw, err := c.raw(ctx, http.MethodGet, apiBase+"/x/web-interface/nav", nil)
+	raw, err := c.raw(ctx, http.MethodGet, c.apiBase+"/x/web-interface/nav", nil)
 	if err != nil {
 		return Account{}
 	}
@@ -192,7 +201,7 @@ func (c *Client) VerifyLogin(ctx context.Context) Account {
 // has to understand without a debugger. It reuses one request, so a diagnostic
 // never turns into a retry loop of its own.
 func (c *Client) navDiagnostic(ctx context.Context) string {
-	raw, err := c.raw(ctx, http.MethodGet, apiBase+"/x/web-interface/nav", nil)
+	raw, err := c.raw(ctx, http.MethodGet, c.apiBase+"/x/web-interface/nav", nil)
 	if err != nil {
 		return "nav request failed: " + err.Error()
 	}
@@ -271,7 +280,7 @@ func (c *Client) adopt(cs []*http.Cookie) {
 // empty values in the past, which cookiejar honours as deletion.
 func (c *Client) expireNames(cs []*http.Cookie) {
 	now := time.Now()
-	for _, host := range []string{webBase, apiBase, passportURL, "https://m.bilibili.com"} {
+	for _, host := range c.hosts() {
 		u, err := url.Parse(host)
 		if err != nil {
 			continue
