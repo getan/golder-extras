@@ -53,3 +53,23 @@ func TestFormatAgo(t *testing.T) {
 		t.Fatalf("epoch = %q", got)
 	}
 }
+
+// TestPreferredQNUsesTheSession: a visitor may only ask for 480P, while a
+// personal session raises the request to 1080P. The provider may still
+// downgrade, which is why the stream reports the height it delivered.
+func TestPreferredQNUsesTheSession(t *testing.T) {
+	visitor := New(t.TempDir())
+	if got := visitor.PreferredQN(); got != QN480P {
+		t.Fatalf("visitor qn = %d, want %d", got, QN480P)
+	}
+	user := New(t.TempDir())
+	if err := user.SetCookie("SESSDATA=personal-session-value; bili_jct=x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := user.PreferredQN(); got != QN1080P {
+		t.Fatalf("logged-in qn = %d, want %d", got, QN1080P)
+	}
+	if !user.HasSession() || visitor.HasSession() {
+		t.Fatalf("session detection disagrees with PreferredQN")
+	}
+}

@@ -93,6 +93,12 @@ func (c *Client) seed(saved []*http.Cookie) {
 	}
 }
 
+// reseedAllHosts copies whatever the jar has collected onto every host this
+// client uses. A login flow leaves the session cookies scoped to
+// passport.bilibili.com, while the API answers from api.bilibili.com; without
+// this the fresh session looks like a visitor to every later call.
+func (c *Client) reseedAllHosts() { c.seed(c.jarCookies()) }
+
 // SetCookie installs a pasted "k=v; k=v" header.
 func (c *Client) SetCookie(raw string) error {
 	var cs []*http.Cookie

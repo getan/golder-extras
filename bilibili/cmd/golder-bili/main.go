@@ -211,6 +211,14 @@ func login(ctx context.Context, state bcli.State, out io.Writer, paste string) e
 	if err := c.Load(ctx); err != nil {
 		return err
 	}
+	// A login is bound to the visitor identity it was issued to (buvid3 and
+	// the fingerprint the site set for this jar). Pin those before the code is
+	// drawn, so the scanned session belongs to the same jar that will use it.
+	if !c.HasVisitor() {
+		if err := c.BootstrapVisitor(ctx); err != nil {
+			return err
+		}
+	}
 	q := c.NewQRLogin()
 	key, payload, err := q.Generate(ctx)
 	if err != nil {
@@ -248,6 +256,11 @@ func login(ctx context.Context, state bcli.State, out io.Writer, paste string) e
 			return fmt.Errorf("二维码已过期，请重新运行 login")
 		}
 		if st == bapi.QRConfirmed {
+			// Persist first. The cookie is the credential; losing it because the
+			// daemon handoff failed would force another scan for no reason.
+			if err := c.Save(); err != nil {
+				return fmt.Errorf("save the session: %w", err)
+			}
 			return saveSession(ctx, state, c.CookieString(), out)
 		}
 	}
@@ -257,10 +270,11 @@ func login(ctx context.Context, state bcli.State, out io.Writer, paste string) e
 func saveSession(ctx context.Context, state bcli.State, cookie string, out io.Writer) error {
 	var st bcli.Status
 	if err := bcli.CallOnce(ctx, state, "set_cookie", map[string]string{"cookie": cookie}, &st); err != nil {
-		return err
+		return fmt.Errorf("the session was saved to %s, but the daemon did not accept it yet: %w", state.Session, err)
 	}
 	if !st.LoggedIn {
-		return fmt.Errorf("the cookie was not accepted; still a visitor")
+		return fmt.Errorf("the session was saved to %s but the daemon still sees a visitor; "+
+			"restart it with `golder-bilibili restart`", state.Session)
 	}
 	fmt.Fprintf(out, "signed in as %s (%d)\n", st.Name, st.Mid)
 	return nil

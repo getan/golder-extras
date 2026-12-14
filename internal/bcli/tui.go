@@ -403,9 +403,11 @@ func (m *TUI) View() string {
 		return "loading…"
 	}
 	var b strings.Builder
+	// Report the session's ceiling, not a fixed number: a signed-in session
+	// asks for 1080P, and the play line above shows what a stream actually got.
 	who := "访客 480P"
 	if m.status.LoggedIn {
-		who = m.status.Name + " · 已登录"
+		who = m.status.Name + " · 1080P"
 	}
 	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("哔哩哔哩"),
 		styleDim.Render(who), styleDim.Render(m.playLine()))

@@ -29,6 +29,19 @@ func TestMPVArgsKeepBothStreams(t *testing.T) {
 	}
 }
 
+// TestMPVArgsExposeProgressAndControls: tct paints no chrome of its own, so
+// without these flags a stream runs with no seek bar and no answer to the
+// transport keys.
+func TestMPVArgsExposeProgressAndControls(t *testing.T) {
+	args := mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, "")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--term-osd-bar", "--input-default-bindings", "--input-vo-keyboard=yes"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %s: %s", want, joined)
+		}
+	}
+}
+
 // TestMPVArgsWithoutAudio: an audio-less stream must not pass an empty
 // --audio-file, which mpv would treat as a broken input.
 func TestMPVArgsWithoutAudio(t *testing.T) {

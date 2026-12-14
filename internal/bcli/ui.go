@@ -34,7 +34,7 @@ func RunLineUI(ctx context.Context, state State, in io.Reader, out io.Writer) er
 	if st.LoggedIn {
 		fmt.Fprintf(out, "signed in as %s (%d)\n", st.Name, st.Mid)
 	} else {
-		fmt.Fprintln(out, "visitor: 480P; run `golder-bilibili login` for higher quality")
+		fmt.Fprintln(out, "visitor: 480P; run `golder-bilibili login` for 1080P")
 	}
 	fmt.Fprintln(out, "commands: /hot  /search <kw>  /play <bvid>  /status  /quit")
 

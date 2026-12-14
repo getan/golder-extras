@@ -195,9 +195,36 @@ func (c *Client) View(ctx context.Context, bvid string) (VideoDetail, error) {
 	return d, nil
 }
 
-// PlayURL resolves a DASH pair. qn 32 is 480P; asking higher without SESSDATA
-// is silently downgraded, so the caller reports what it actually received.
+// Quality codes the provider understands: 32=480P, 64=720P, 80=1080P.
+const (
+	QN480P  = 32
+	QN720P  = 64
+	QN1080P = 80
+)
+
+// PreferredQN is the quality to ask for given the session: 1080P when a
+// personal session is present, 480P for a visitor.
+//
+// The choice is only a request. Without SESSDATA the provider silently answers
+// 480P anyway, so the returned Stream reports the height that was actually
+// delivered rather than the one asked for.
+func (c *Client) PreferredQN() int {
+	if c.HasSession() {
+		return QN1080P
+	}
+	return QN480P
+}
+
+// PlayURL resolves a DASH pair at the best quality the session allows.
 func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64) (Stream, error) {
+	return c.PlayURLAt(ctx, bvid, cid, c.PreferredQN())
+}
+
+// PlayURLAt resolves a DASH pair asking for qn.
+func (c *Client) PlayURLAt(ctx context.Context, bvid string, cid int64, qn int) (Stream, error) {
+	if qn <= 0 {
+		qn = QN480P
+	}
 	mixin, err := c.WBI(ctx)
 	if err != nil {
 		return Stream{}, err
@@ -205,7 +232,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64) (Stream, e
 	q := Sign(mixin, url.Values{
 		"bvid": {bvid}, "cid": {strconv.FormatInt(cid, 10)},
 		"fnval": {"16"}, "fnver": {"0"}, "fourk": {"0"},
-		"qn": {"32"},
+		"qn": {strconv.Itoa(qn)},
 	})
 	var w struct {
 		Data struct {

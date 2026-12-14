@@ -21,8 +21,22 @@ import (
 func mpvArgs(stream bapi.Stream, title string) []string {
 	args := []string{
 		"--vo=tct",
+		// term-osd-bar draws a seek bar inside the terminal output. tct has no
+		// window, so without this there is no progress indicator at all: the
+		// terminal only shows frames.
+		"--term-osd-bar",
+		"--osd-bar-w=40",
+		"--osd-bar-h=1",
+		// Keep the terminal legible: mpv's default OSD font is sized for a
+		// window, and a huge bar covers a third of a 30-row pane.
+		"--osd-font-size=14",
+		"--osd-bar-align-y=-0.9",
 		"--really-quiet",
 		"--force-window=no",
+		// The person needs the transport keys and a way out; tct has no OSC
+		// buttons, so the keys are the only control surface.
+		"--input-default-bindings",
+		"--input-vo-keyboard=yes",
 	}
 	if title != "" {
 		args = append(args, "--title="+title)

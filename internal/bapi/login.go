@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // QRState is one step of Bilibili's scan-login state machine.
@@ -90,15 +91,44 @@ func (q *QRLogin) Poll(ctx context.Context, key string) (QRState, error) {
 	}
 	switch w.Data.Code {
 	case 0:
-		// The poll answer usually carries the cross-domain login URL; visiting
-		// it is what plants SESSDATA for the web API hosts.
-		if w.Data.URL != "" && !q.c.HasSession() {
+		// Visit the cross-domain URL unconditionally. It is what swaps the
+		// visitor cookie for the personal one, and the poll answer only carries
+		// it on the first confirmation. Gating this on !HasSession() was the
+		// login bug: the visitor bootstrap leaves a SESSDATA in the jar (a
+		// guest session), so HasSession() was already true and the URL was
+		// never visited. The daemon then received the guest cookie and nav
+		// refused it with "the cookie was not accepted".
+		if w.Data.URL != "" {
 			if _, err := q.c.raw(ctx, http.MethodGet, w.Data.URL, nil); err != nil {
 				return 0, fmt.Errorf("bilibili: finishing login: %w", err)
 			}
 		}
-		if !q.c.HasSession() {
-			return 0, fmt.Errorf("bilibili: the scan was confirmed but no SESSDATA was issued; try again")
+		// passport scopes the session cookies to its own host; nav is answered
+		// by api.bilibili.com, which cannot see them. Replant what the jar
+		// collected onto every host this client talks to, exactly as seeding a
+		// pasted cookie does, before asking nav who we are.
+		q.c.reseedAllHosts()
+		// A guest SESSDATA is not a login. Ask nav who the session is; only a
+		// real account counts as confirmed. Allow a moment for the account
+		// binding to settle instead of failing on the first read.
+		var acct Account
+		for i := 0; i < 3; i++ {
+			acct = q.c.VerifyLogin(ctx)
+			if acct.LoggedIn {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(400 * time.Millisecond):
+			}
+		}
+		if !acct.LoggedIn {
+			if !q.c.HasSession() {
+				return 0, fmt.Errorf("bilibili: the scan was confirmed but no cookie was issued; try again")
+			}
+			return 0, fmt.Errorf("bilibili: the scan was confirmed but the session is still a visitor; " +
+				"confirm on the phone, then retry login")
 		}
 		return QRConfirmed, nil
 	case 86101:
