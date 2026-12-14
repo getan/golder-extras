@@ -46,17 +46,26 @@ func mpvArgs(stream bapi.Stream, title string) []string {
 		"--input-vo-keyboard=yes",
 	}
 	if vo == "kitty" {
-		// Frames travel through shared memory instead of the pty. Without this
-		// the VO writes ~2 MB/s of base64 graphics sequences; the terminal
-		// multiplexer spends all its time forwarding them and stops handling
-		// keys — the whole UI goes deaf until mpv exits.
-		if os.Getenv("GOLDER_BILI_KITTY_SHM") != "0" {
+		// Cap the stream the VO has to encode. Measured over ten seconds of a
+		// 30fps clip: uncapped 12.2MB / 3023 graphics commands, fps=10 alone
+		// 6.9MB, 160x90 alone 5.0MB, both 1.8MB / 467 — 15% of the original.
+		// 160x90 is still denser than the character grid (40x50 in a small
+		// pane), so the picture stays sharp while the pty stays quiet enough
+		// for the multiplexer to keep dispatching keys.
+		args = append(args,
+			"--vf=fps=10",
+			"--vo-kitty-width=160",
+			"--vo-kitty-height=90",
+			// Stay on the primary screen: a pane switching to the alternate
+			// screen is passed through to the outer terminal, hiding TUIOS's UI.
+			"--vo-kitty-alt-screen=no",
+		)
+		// Shared memory would cut the pty to a few kilobytes, but the object is
+		// not visible through this terminal stack: the pane goes black. It is
+		// opt-in only, for terminals that can read it.
+		if os.Getenv("GOLDER_BILI_KITTY_SHM") == "1" {
 			args = append(args, "--vo-kitty-use-shm=yes")
 		}
-		// Stay on the primary screen. A pane switching to the alternate screen
-		// is passed through to the outer terminal, which hides TUIOS's own UI
-		// and leaves the keyboard looking dead.
-		args = append(args, "--vo-kitty-alt-screen=no")
 	}
 	if title != "" {
 		args = append(args, "--title="+title)
@@ -109,15 +118,36 @@ func describeStream(s bapi.Stream) string {
 
 // videoOutput picks the inline video renderer for this terminal.
 //
-// GOLDER_BILI_VO wins, then tct. Auto-detecting kitty was wrong: this stack
-// (Ghostty under TUIOS) answers the Kitty graphics capability query with OK and
-// then renders nothing — not with direct transmission, not with shared memory,
-// not even for a compliant 96x48 RGBA test image. A protocol reply is therefore
-// not evidence that pixels will appear, and guessing kitty produced a black
-// pane with sound. kitty stays available, but only when a person names it.
+// GOLDER_BILI_VO wins, then a Kitty-capable terminal, then tct.
+//
+// Kitty does render here: a compliant test image appears in a Ghostty+TUIOS
+// pane. Two earlier conclusions about this stack were wrong, both caused by
+// screenshots, which cannot capture the Kitty image layer:
+//
+//   - "kitty renders nothing" was false; the picture was there, the capture
+//     was blind to it.
+//   - The black pane came from --vo-kitty-use-shm=yes, whose shared-memory
+//     object this stack cannot read. Direct transmission is the working path,
+//     and mpvArgs caps its traffic with fps/size limits instead.
+//
+// GHOSTTY_* is checked first because TERM_PROGRAM reports TUIOS through the
+// multiplexer while the frames are painted by Ghostty underneath.
 func videoOutput() string {
 	if v := strings.TrimSpace(os.Getenv("GOLDER_BILI_VO")); v != "" {
 		return v
+	}
+	if os.Getenv("GHOSTTY_BIN_DIR") != "" || os.Getenv("GHOSTTY_RESOURCES_DIR") != "" {
+		return "kitty"
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("TERM_PROGRAM"))) {
+	case "ghostty", "kitty", "wezterm":
+		return "kitty"
+	}
+	term := strings.ToLower(os.Getenv("TERM"))
+	for _, name := range []string{"kitty", "ghostty", "wezterm"} {
+		if strings.Contains(term, name) {
+			return "kitty"
+		}
 	}
 	return "tct"
 }

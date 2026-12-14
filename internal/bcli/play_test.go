@@ -67,32 +67,36 @@ func TestTitleFor(t *testing.T) {
 	}
 }
 
-// TestMPVArgsKittyUsesSharedMemory: the pty must not carry the frames. Kitty's
-// direct transmission floods the multiplexer (~10MB in 5s), which starves its
-// event loop and kills key handling everywhere; shared memory cuts that to a
-// few kilobytes of names.
-func TestMPVArgsKittyUsesSharedMemory(t *testing.T) {
+// TestMPVArgsKittyCapsTraffic: uncapped direct transmission writes ~12MB per
+// ten seconds, which starves the multiplexer's input loop and leaves the whole
+// UI deaf. The frame-rate and size caps cut that to ~15% while staying denser
+// than the character grid.
+func TestMPVArgsKittyCapsTraffic(t *testing.T) {
 	t.Setenv("GOLDER_BILI_VO", "kitty")
 	t.Setenv("GOLDER_BILI_KITTY_SHM", "")
 	joined := strings.Join(mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, ""), " ")
-	for _, want := range []string{"--vo=kitty", "--vo-kitty-use-shm=yes", "--vo-kitty-alt-screen=no"} {
+	for _, want := range []string{
+		"--vo=kitty", "--vf=fps=10", "--vo-kitty-width=160", "--vo-kitty-height=90",
+		"--vo-kitty-alt-screen=no",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %s: %s", want, joined)
 		}
 	}
+	if strings.Contains(joined, "--vo-kitty-use-shm=yes") {
+		t.Errorf("shared memory must stay opt-in: %s", joined)
+	}
 }
 
-// TestMPVArgsKittyShmEscapeHatch: a terminal without shared-memory support gets
-// a black picture, so the person needs a documented way back to direct frames.
-func TestMPVArgsKittyShmEscapeHatch(t *testing.T) {
+// TestMPVArgsKittyShmOptIn: shared memory cuts the pty to a few kilobytes but
+// this stack cannot read the object (black pane), so it is only used when asked
+// for explicitly.
+func TestMPVArgsKittyShmOptIn(t *testing.T) {
 	t.Setenv("GOLDER_BILI_VO", "kitty")
-	t.Setenv("GOLDER_BILI_KITTY_SHM", "0")
+	t.Setenv("GOLDER_BILI_KITTY_SHM", "1")
 	joined := strings.Join(mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, ""), " ")
-	if strings.Contains(joined, "--vo-kitty-use-shm=yes") {
-		t.Fatalf("shared memory must be off when GOLDER_BILI_KITTY_SHM=0: %s", joined)
-	}
-	if !strings.Contains(joined, "--vo-kitty-alt-screen=no") {
-		t.Fatalf("alt-screen suppression is independent of shm: %s", joined)
+	if !strings.Contains(joined, "--vo-kitty-use-shm=yes") {
+		t.Fatalf("GOLDER_BILI_KITTY_SHM=1 must enable shared memory: %s", joined)
 	}
 }
 

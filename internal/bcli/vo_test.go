@@ -2,26 +2,29 @@ package bcli
 
 import "testing"
 
-// A terminal that advertises Kitty graphics is not proof that it paints them.
-// This stack (Ghostty under TUIOS) answers the capability query with OK and
-// renders nothing, so auto-detection produced a black pane with sound. The
-// default must stay with the renderer that always paints.
-func TestVideoOutputDefaultsToTCT(t *testing.T) {
+// Ghostty exports GHOSTTY_BIN_DIR even when a multiplexer owns TERM_PROGRAM,
+// which is this setup (TERM_PROGRAM=TUIOS, frames painted by Ghostty). Kitty
+// does render here; screenshots simply cannot capture its image layer.
+func TestVideoOutputPrefersKittyForGhostty(t *testing.T) {
 	t.Setenv("GOLDER_BILI_VO", "")
 	t.Setenv("TERM_PROGRAM", "TUIOS")
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("GHOSTTY_BIN_DIR", "/Applications/Ghostty.app/Contents/MacOS")
 	t.Setenv("GHOSTTY_RESOURCES_DIR", "/Applications/Ghostty.app/Contents/Resources/ghostty")
-	if got := videoOutput(); got != "tct" {
-		t.Fatalf("videoOutput = %q, want tct: a kitty reply does not mean pixels appear", got)
+	if got := videoOutput(); got != "kitty" {
+		t.Fatalf("videoOutput = %q, want kitty for Ghostty", got)
 	}
 }
 
-// kitty remains reachable, but only when a person asks for it by name.
-func TestVideoOutputKittyOnRequest(t *testing.T) {
-	t.Setenv("GOLDER_BILI_VO", "kitty")
-	if got := videoOutput(); got != "kitty" {
-		t.Fatalf("videoOutput = %q, want the explicit kitty request", got)
+// A plain xterm has no Kitty graphics: tct is the renderer that always paints.
+func TestVideoOutputFallsBackToTCT(t *testing.T) {
+	t.Setenv("GOLDER_BILI_VO", "")
+	t.Setenv("GHOSTTY_BIN_DIR", "")
+	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
+	t.Setenv("TERM_PROGRAM", "Apple_Terminal")
+	t.Setenv("TERM", "xterm-256color")
+	if got := videoOutput(); got != "tct" {
+		t.Fatalf("videoOutput = %q, want tct", got)
 	}
 }
 
