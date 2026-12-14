@@ -1,0 +1,436 @@
+package bcli
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/getan/golder-extras/internal/bapi"
+)
+
+// Two tabs: 热门 is what a viewer opens first, 搜索 is the one thing a list
+// alone cannot do. Playback draws over the terminal via mpv's tct output.
+const (
+	viewPopular = iota
+	viewSearch
+	viewCount
+)
+
+var viewNames = []string{"热门", "搜索"}
+
+// TUI is the full-screen client; every action is one RPC to the daemon.
+type TUI struct {
+	ctx   context.Context
+	state State
+
+	width, height int
+	view          int
+	cursor        int
+	offset        int
+
+	status Status
+	items  [][]bapi.Video
+	loaded [viewCount]bool
+	query  textinput.Model
+	typing bool
+	msg    string
+	err    error
+}
+
+type statusMsg struct {
+	st Status
+	er error
+}
+
+type listMsg struct {
+	view int
+	got  []bapi.Video
+	er   error
+}
+
+type actionMsg struct {
+	st Status
+	er error
+}
+
+type tickMsg time.Time
+
+func tick() tea.Cmd {
+	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+// RunTUI starts the full-screen client.
+func RunTUI(ctx context.Context, state State) error {
+	ti := textinput.New()
+	ti.Placeholder = "搜索视频…"
+	ti.CharLimit = 120
+	ti.Prompt = "⌕ "
+	m := &TUI{ctx: ctx, state: state, query: ti}
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+	_, err := p.Run()
+	return err
+}
+
+func (m *TUI) Init() tea.Cmd {
+	return tea.Batch(m.refreshStatus(), m.load(viewPopular), tick())
+}
+
+func (m *TUI) refreshStatus() tea.Cmd {
+	return func() tea.Msg {
+		var st Status
+		err := CallOnce(m.ctx, m.state, "status", nil, &st)
+		return statusMsg{st: st, er: err}
+	}
+}
+
+func (m *TUI) load(v int) tea.Cmd {
+	return func() tea.Msg {
+		var got []bapi.Video
+		var err error
+		switch v {
+		case viewPopular:
+			err = CallOnce(m.ctx, m.state, "popular", map[string]int{"count": 30}, &got)
+		case viewSearch:
+			q := strings.TrimSpace(m.query.Value())
+			if q == "" {
+				return listMsg{view: v}
+			}
+			err = CallOnce(m.ctx, m.state, "search",
+				map[string]any{"query": q, "count": 30}, &got)
+		}
+		return listMsg{view: v, got: got, er: err}
+	}
+}
+
+// play resolves and starts the selected video. The resolve happens in the
+// daemon, so a refusal there leaves whatever is playing untouched.
+func (m *TUI) play(i int) tea.Cmd {
+	list := m.list(m.view)
+	if i < 0 || i >= len(list) {
+		return nil
+	}
+	bvid := list[i].ID
+	m.msg = "正在解析…"
+	return func() tea.Msg {
+		var st Status
+		err := CallOnce(m.ctx, m.state, "play", map[string]string{"bvid": bvid}, &st)
+		return actionMsg{st: st, er: err}
+	}
+}
+
+func (m *TUI) call(method string, params any) tea.Cmd {
+	return func() tea.Msg {
+		var st Status
+		err := CallOnce(m.ctx, m.state, method, params, &st)
+		return actionMsg{st: st, er: err}
+	}
+}
+
+func (m *TUI) list(v int) []bapi.Video {
+	if v < 0 || v >= viewCount {
+		return nil
+	}
+	return m.items[v]
+}
+
+func (m *TUI) len() int { return len(m.list(m.view)) }
+
+func (m *TUI) setView(v int) {
+	if v < 0 || v >= viewCount {
+		return
+	}
+	m.view, m.cursor, m.offset = v, 0, 0
+	m.typing = false
+	m.query.Blur()
+}
+
+func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+	case statusMsg:
+		m.status, m.err = msg.st, msg.er
+		return m, nil
+	case listMsg:
+		if msg.er != nil {
+			m.err, m.msg = msg.er, ""
+			return m, nil
+		}
+		m.err = nil
+		m.items[msg.view], m.loaded[msg.view] = msg.got, true
+		m.cursor, m.offset = 0, 0
+		m.msg = fmt.Sprintf("%s：%d 个结果", viewNames[msg.view], len(msg.got))
+		return m, nil
+	case actionMsg:
+		m.status = msg.st
+		if msg.er != nil {
+			m.err, m.msg = msg.er, ""
+		} else {
+			m.err = nil
+			m.msg = ""
+		}
+		return m, m.refreshStatus()
+	case tickMsg:
+		return m, tea.Batch(m.refreshStatus(), tick())
+	case tea.KeyMsg:
+		return m.key(msg)
+	case tea.MouseMsg:
+		return m.mouse(msg)
+	}
+	return m, nil
+}
+
+func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.typing {
+		switch msg.String() {
+		case "esc":
+			m.typing = false
+			m.query.Blur()
+			return m, nil
+		case "enter":
+			m.typing = false
+			m.query.Blur()
+			return m, m.load(viewSearch)
+		}
+		var cmd tea.Cmd
+		m.query, cmd = m.query.Update(msg)
+		return m, cmd
+	}
+	switch msg.String() {
+	case "q", "ctrl+c":
+		var st Status
+		_ = CallOnce(m.ctx, m.state, "shutdown", nil, &st)
+		return m, tea.Quit
+	case "tab":
+		m.setView((m.view + 1) % viewCount)
+		if !m.loaded[m.view] {
+			return m, m.load(m.view)
+		}
+	case "1":
+		m.setView(viewPopular)
+		if !m.loaded[viewPopular] {
+			return m, m.load(viewPopular)
+		}
+	case "2":
+		m.setView(viewSearch)
+	case "/":
+		m.setView(viewSearch)
+		m.typing = true
+		return m, m.query.Focus()
+	case "j", "down":
+		m.move(1)
+	case "k", "up":
+		m.move(-1)
+	case "g":
+		m.cursor, m.offset = 0, 0
+	case "G":
+		m.cursor = m.len() - 1
+		m.clamp()
+	case "enter":
+		return m, m.play(m.cursor)
+	case " ":
+		if m.status.Playing {
+			return m, m.call("pause", nil)
+		}
+		return m, m.call("resume", nil)
+	case "=", "+":
+		return m, m.call("volume", map[string]int{"percent": clampVol(m.status.Volume + 5)})
+	case "-":
+		return m, m.call("volume", map[string]int{"percent": clampVol(m.status.Volume - 5)})
+	case "left":
+		return m, m.call("seek", map[string]float64{"seconds": max(0, m.status.Position-5)})
+	case "right":
+		return m, m.call("seek", map[string]float64{"seconds": m.status.Position + 5})
+	}
+	return m, nil
+}
+
+func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		m.move(-3)
+	case tea.MouseButtonWheelDown:
+		m.move(3)
+	case tea.MouseButtonLeft:
+		if msg.Action != tea.MouseActionPress {
+			return m, nil
+		}
+		if msg.Y == 1 && msg.X/10 < viewCount {
+			m.setView(msg.X / 10)
+			if !m.loaded[m.view] {
+				return m, m.load(m.view)
+			}
+			return m, nil
+		}
+		if msg.Y >= 3 && msg.Y < m.height-1 {
+			if idx := m.offset + (msg.Y - 3); idx >= 0 && idx < m.len() {
+				m.cursor = idx
+				return m, m.play(idx)
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *TUI) move(d int) {
+	m.cursor += d
+	m.clamp()
+}
+
+func (m *TUI) clamp() {
+	n := m.len()
+	if n == 0 {
+		m.cursor, m.offset = 0, 0
+		return
+	}
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+	if m.cursor >= n {
+		m.cursor = n - 1
+	}
+	h := m.listHeight()
+	if m.cursor < m.offset {
+		m.offset = m.cursor
+	}
+	if m.cursor >= m.offset+h {
+		m.offset = m.cursor - h + 1
+	}
+}
+
+func (m *TUI) listHeight() int {
+	h := m.height - 5
+	if h < 3 {
+		h = 3
+	}
+	return h
+}
+
+var (
+	styleTitle  = lipgloss.NewStyle().Bold(true)
+	styleActive = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	styleDim    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	styleErr    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+)
+
+func (m *TUI) View() string {
+	if m.width == 0 {
+		return "loading…"
+	}
+	var b strings.Builder
+	who := "访客 480P"
+	if m.status.LoggedIn {
+		who = m.status.Name + " · 已登录"
+	}
+	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("哔哩哔哩"),
+		styleDim.Render(who), styleDim.Render(m.playLine()))
+	for i, name := range viewNames {
+		label := fmt.Sprintf("%d %s", i+1, name)
+		for lipgloss.Width(label) < 10 {
+			label += " "
+		}
+		if i == m.view {
+			b.WriteString("[" + label + "]")
+		} else {
+			b.WriteString(" " + label + " ")
+		}
+	}
+	b.WriteString("\n")
+	if m.typing {
+		b.WriteString(m.query.View() + "\n")
+	} else if m.view == viewSearch && strings.TrimSpace(m.query.Value()) != "" {
+		b.WriteString(styleDim.Render("⌕ "+m.query.Value()+"  (/ 修改)") + "\n")
+	} else {
+		b.WriteString(styleDim.Render("⌕ 按 / 搜索 · enter 播放 · space 暂停 · ←/→ 快退快进") + "\n")
+	}
+	rows := m.list(m.view)
+	h := m.listHeight()
+	m.clamp()
+	for row := 0; row < h; row++ {
+		i := m.offset + row
+		if i >= len(rows) {
+			b.WriteString("\n")
+			continue
+		}
+		line := clipCells(m.rowText(rows[i]), max(m.width-2, 10))
+		if i == m.cursor {
+			b.WriteString(styleActive.Render("› "+line) + "\n")
+		} else {
+			b.WriteString("  " + line + "\n")
+		}
+	}
+	status := "enter 播放 · q 退出并停止"
+	if m.msg != "" {
+		status = m.msg
+	}
+	if m.err != nil {
+		status = styleErr.Render("错误: " + m.err.Error())
+	}
+	b.WriteString(clipCells(status, max(m.width, 10)))
+	return padToHeight(b.String(), m.height)
+}
+
+func (m *TUI) playLine() string {
+	if m.status.Now == nil {
+		return ""
+	}
+	return fmt.Sprintf("%dp · %s", m.status.Now.Height, bapi.FormatDuration(int(m.status.Position)))
+}
+
+func (m *TUI) rowText(v bapi.Video) string {
+	return fmt.Sprintf("%s %s %s %s", padCells(bapi.FormatDuration(v.Duration), 7),
+		padCells(v.Owner, 14), bapi.FormatAgo(v.PubDate), bapi.CleanText(v.Title))
+}
+
+func clampVol(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func padCells(s string, n int) string {
+	w := lipgloss.Width(s)
+	if w >= n {
+		return clipCells(s, n)
+	}
+	return s + strings.Repeat(" ", n-w)
+}
+
+func clipCells(s string, n int) string {
+	if lipgloss.Width(s) <= n {
+		return s
+	}
+	var b strings.Builder
+	w := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if w+rw > n-1 {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	return b.String() + "…"
+}
+
+func padToHeight(frame string, h int) string {
+	if h <= 0 {
+		return strings.TrimSuffix(frame, "\n")
+	}
+	frame = strings.TrimSuffix(frame, "\n")
+	lines := strings.Count(frame, "\n") + 1
+	if lines > h {
+		return strings.Join(strings.Split(frame, "\n")[:h], "\n")
+	}
+	return frame + strings.Repeat("\n", h-lines)
+}

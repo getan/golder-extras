@@ -36,6 +36,9 @@ type Track struct {
 	Name   string `json:"name"`
 	Artist string `json:"artist,omitempty"`
 	URL    string `json:"url"`
+	// AudioURL carries a separate audio stream for DASH-style sources (Bilibili
+	// serves video and audio as two URLs). Empty means the URL has both.
+	AudioURL string `json:"audio_url,omitempty"`
 }
 
 // Caps reports what a backend can do, so the UI can disable what it cannot and
@@ -77,12 +80,24 @@ const EventEnded = "ended"
 // New picks a backend. It never fails for "no player": that is a state the
 // caller reports, not an error a startup path should crash on.
 func New(ctx context.Context, socketHint string) (Player, error) {
+	return NewWithVideo(ctx, socketHint, false)
+}
+
+// NewWithVideo is New for a viewer: video is shown rather than discarded.
+//
+// MPV is required for video. The platform fallback (afplay) is audio-only and
+// would silently drop the picture, so it is only used when video is off —
+// returning that backend for a video request would be a lie about capability.
+func NewWithVideo(ctx context.Context, socketHint string, video bool) (Player, error) {
 	if path, err := exec.LookPath("mpv"); err == nil {
-		p, err := newMPV(ctx, path, socketHint)
+		p, err := newMPV(ctx, path, socketHint, video)
 		if err == nil {
 			return p, nil
 		}
 		// mpv exists but its IPC did not come up: fall back rather than fail.
+	}
+	if video {
+		return nil, fmt.Errorf("video needs mpv: install it and try again")
 	}
 	if path, err := exec.LookPath("afplay"); err == nil {
 		return newPlatform(path), nil

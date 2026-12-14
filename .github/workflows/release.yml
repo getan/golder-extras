@@ -22,6 +22,7 @@ on:
       - "netease-v*"
       - "xueqiu-v*"
       - "weibo-v*"
+      - "bilibili-v*"
 
 permissions:
   contents: write
@@ -61,8 +62,12 @@ jobs:
               program=weibo
               version="${tag#weibo-v}"
               ;;
+            bilibili-v*)
+              program=bilibili
+              version="${tag#bilibili-v}"
+              ;;
             *)
-              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v*, xueqiu-v* or weibo-v*)"
+              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v*, xueqiu-v*, weibo-v* or bilibili-v*)"
               exit 1
               ;;
           esac
@@ -102,6 +107,11 @@ jobs:
               pkg=github.com/getan/golder-extras/internal/wbcli
               main=./weibo/cmd/golder-weibo
               readme=weibo/README.md
+              ;;
+            bilibili)
+              pkg=github.com/getan/golder-extras/internal/bcli
+              main=./bilibili/cmd/golder-bili
+              readme=bilibili/README.md
               ;;
             *)
               echo "::error::no build recipe for program '$PROGRAM'"

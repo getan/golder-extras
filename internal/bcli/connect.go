@@ -1,0 +1,123 @@
+package bcli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+const mcpID = "bilibili"
+
+// probeStateDir reports whether the installed Golder knows --state-dir.
+func probeStateDir(golder string) bool {
+	out, err := exec.Command(golder, "mcp", "add", "--help").CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "--state-dir")
+}
+
+// connectSteps builds the Golder commands. With --state-dir the extension runs
+// inside its own sandboxed HOME, so pointing it at the user's state directory
+// would be denied; ConnectGolder seeds the extension HOME instead.
+func connectSteps(exe, stateDir string, persistent bool) [][]string {
+	args := []string{"mcp"}
+	if stateDir != "" && !persistent && !isDefaultStateDir(stateDir) {
+		args = append(args, "--state", stateDir)
+	}
+	remove := []string{"mcp", "remove", mcpID, "--yes"}
+	add := []string{"mcp", "add", mcpID, "--transport", "stdio"}
+	if persistent {
+		add = append(add, "--state-dir")
+	}
+	add = append(add, "--yes", "--", exe)
+	add = append(add, args...)
+	enable := []string{"mcp", "enable", mcpID, "--yes"}
+	return [][]string{remove, add, enable}
+}
+
+// ConnectGolder registers this binary as a Golder MCP source and enables it.
+func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	golder, err := exec.LookPath("golder")
+	if err != nil {
+		return fmt.Errorf("golder is not on PATH: install it first, then run `golder-bilibili connect`")
+	}
+	persistent := probeStateDir(golder)
+	steps := connectSteps(exe, state.Dir, persistent)
+	if dryRun {
+		for _, step := range steps {
+			fmt.Fprintln(out, "golder", strings.Join(step, " "))
+		}
+		return nil
+	}
+	for i, step := range steps {
+		cmd := exec.CommandContext(ctx, golder, step...)
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Run(); err != nil && i != 0 {
+			return fmt.Errorf("golder %s: %w", strings.Join(step, " "), err)
+		}
+		if i == 1 && persistent {
+			if err := seedExtension(state, out); err != nil {
+				fmt.Fprintln(out, "warning: could not copy the session into the extension HOME:", err)
+			}
+		}
+	}
+	fmt.Fprintln(out, "connected: Golder now sees this daemon as mcp:bilibili (takes effect in new sessions)")
+	return nil
+}
+
+// extensionHome is where Golder keeps this extension's private HOME.
+func extensionHome() (string, error) {
+	base := os.Getenv("GOLDER_HOME")
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		base = filepath.Join(home, ".golder")
+	}
+	return filepath.Join(base, "extensions", "mcp-"+mcpID, "home"), nil
+}
+
+// seedExtension copies the session, because the sandboxed extension cannot read
+// the user's state directory.
+func seedExtension(state State, out io.Writer) error {
+	b, err := os.ReadFile(state.Session)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fmt.Fprintln(out, "no saved session yet; the extension starts as a visitor, which still plays 480P")
+			return nil
+		}
+		return err
+	}
+	home, err := extensionHome()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(home, ".local", "state", "golder-bilibili")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, "cookies.json")
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "session copied into the extension HOME:", dst)
+	return nil
+}
+
+func isDefaultStateDir(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	return dir == filepath.Join(home, ".local", "state", "golder-bilibili")
+}

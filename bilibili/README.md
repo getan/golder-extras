@@ -1,0 +1,80 @@
+# golder-bili
+
+Terminal Bilibili (哔哩哔哩) viewer. One daemon holds the session and the
+player; the TUI and the MCP adapter are clients of it.
+
+Two tabs — **热门** (popular) and **搜索** — plus playback inside the terminal.
+A visitor session is enough: 480P, search, and the popular list all work
+without an account. Logging in only raises the quality ceiling.
+
+```sh
+golder-bili up                 # start the daemon, then open the TUI
+golder-bili popular            # print 综合热门
+golder-bili search 原神         # search
+golder-bili play BV1GJ411x7h7  # resolve and play one video
+golder-bili login              # optional: scan a QR code
+golder-bili login -cookie      # optional: paste a browser cookie
+golder-bili connect            # register with Golder as mcp:bilibili
+```
+
+## Playback
+
+mpv draws video with `--vo=tct`, true-colour ANSI blocks. This is not a
+preference: measured on this machine, TUIOS answers the kitty graphics
+protocol's query with `OK` but never paints a pixel — `--vo=kitty` leaves the
+pane blank. `tct` renders everywhere.
+
+DASH serves video and audio as two URLs. The player side-loads the audio track
+(`audio-files`) before `loadfile`, so both streams start together and no
+muxing step is involved.
+
+## Quality
+
+| Session | Ceiling |
+|---|---|
+| visitor | 480P (`qn=32`) |
+| logged in | 720P/1080P, whatever the account allows |
+| 大会员 | 1080P+/HDR/4K |
+
+Asking `playurl` for a higher `qn` without a session is **silently
+downgraded**, so the UI reports the height that was actually delivered rather
+than the one requested.
+
+## WBI signing
+
+Search and `playurl` need a signature:
+
+1. `nav` returns `wbi_img.img_url` and `sub_url`;
+2. their file names are concatenated (64 chars);
+3. the fixed permutation table picks 32 characters into a mixin key;
+4. params are sorted, `wts` added, and `w_rid = md5(sorted_query + mixin)`.
+
+The keys rotate daily and are cached for an hour. `search/type` additionally
+requires `search_type=video`; without it the API answers `-400`.
+
+## Login
+
+The QR flow is passport's documented one: `qrcode/generate` returns a
+`qrcode_key`, `qrcode/poll` answers `86101` (waiting), `86090` (scanned), `0`
+(confirmed) or `86038` (expired). A confirmed poll is only reported as success
+once the jar actually holds `SESSDATA` — the session arrives on a cross-domain
+URL, and claiming success without it is the mistake the Weibo client made.
+
+## MCP tools
+
+| tool | effect |
+|---|---|
+| `bili_status` | session + what is playing |
+| `bili_popular` | 综合热门 |
+| `bili_search` | keyword search |
+| `bili_info` | resolve one bvid without playing |
+
+## State
+
+`~/.local/state/golder-bilibili/` (override with `GOLDER_BILIBILI_HOME` or
+`--state`), mode `0700`; `cookies.json` is `0600`.
+
+## Risks
+
+The web endpoints are unofficial. `-352` and `-412` mean risk control and rate
+limiting; the client throttles requests and reports both in plain language.
