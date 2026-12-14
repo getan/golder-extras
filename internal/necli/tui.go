@@ -93,6 +93,13 @@ type actionMsg struct {
 	er error
 }
 
+// rerollMsg is the answer to 换一批. It carries the new status so the control
+// bar reflects the freshly started song without waiting for the next tick.
+type rerollMsg struct {
+	st Status
+	er error
+}
+
 type likeStateMsg struct {
 	id    int64
 	liked bool
@@ -187,6 +194,18 @@ func (m *TUI) call(method string, params any) tea.Cmd {
 		var st Status
 		err := CallOnce(m.ctx, m.state, method, params, &st)
 		return actionMsg{er: err}
+	}
+}
+
+// rerollRoam asks the daemon for a different batch. The daemon replaces the
+// queue and starts the first song, so the list must be reloaded afterwards:
+// showing the old batch would contradict what is playing.
+func (m *TUI) rerollRoam() tea.Cmd {
+	m.message = "正在换一批…"
+	return func() tea.Msg {
+		var st Status
+		err := CallOnce(m.ctx, m.state, "roam_reroll", nil, &st)
+		return rerollMsg{st: st, er: err}
 	}
 }
 
@@ -349,6 +368,18 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.queue, m.err = msg.q, msg.er
 		m.growRoamFromQueue()
 		return m, nil
+	case rerollMsg:
+		if msg.er != nil {
+			m.err, m.message = msg.er, ""
+			return m, nil
+		}
+		m.err = nil
+		m.status = msg.st
+		// The daemon replaced the queue and started a new song; reload the
+		// list so the tab shows the batch that is actually playing.
+		m.roam, m.roamLoaded = nil, false
+		m.cursor, m.offset = 0, 0
+		return m, tea.Batch(m.refreshStatus(), m.refreshQueue(), m.loadList(viewRoam))
 	case lyricsMsg:
 		if msg.id == m.lyricsFor {
 			if msg.er == nil {
@@ -457,9 +488,10 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case ActTab:
 		return m, m.openView((m.view + 1) % viewCount)
 	case ActRoamAgain:
-		// r on the roam tab draws a new batch; elsewhere it does nothing.
+		// r on the roam tab discards this batch and starts a different one;
+		// elsewhere it does nothing.
 		if m.view == viewRoam {
-			return m, m.loadList(viewRoam)
+			return m, m.rerollRoam()
 		}
 	case ActLike:
 		return m, m.toggleLike()
@@ -589,6 +621,8 @@ func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, m.call("volume", volumeParams{Percent: clampVolume(m.status.Volume - 5)})
 	case ClickVolUp:
 		return m, m.call("volume", volumeParams{Percent: clampVolume(m.status.Volume + 5)})
+	case ClickReroll:
+		return m, m.rerollRoam()
 	case ClickRepeat:
 		m.repeat = m.repeat.next()
 		return m, m.setRepeat(m.repeat)
@@ -732,6 +766,10 @@ func (m *TUI) layout() layout {
 	l.volDownStart, l.volDownWidth = x, lipgloss.Width("−")
 	l.volUpStart = x + lipgloss.Width(step) - lipgloss.Width("+")
 	l.volUpWidth = lipgloss.Width("+")
+	// 换一批 sits after the volume steps, measured the same way as every other
+	// control so its hit box cannot drift off the glyphs.
+	x += lipgloss.Width(step) + 2
+	l.rerollStart, l.rerollWidth = x, lipgloss.Width(rerollLabel)
 	rows := m.lyricRows()
 	l.tabsRow = 2 + rows
 	l.searchRow = l.tabsRow + 1
@@ -890,9 +928,9 @@ func (m *TUI) View() string {
 		activeStyle.Render(repeatLabel),
 		volumeBar(m.status.Volume),
 		heart(m.likedNow, m.likedKnown),
-		dimStyle.Render(volumeStepLabel()))
+		dimStyle.Render(volumeStepLabel()+"  "+rerollLabel))
 
-	msg := "1-4/tab 切换 · j/k 移动 · enter 播放 · space 播放/暂停 · n/p 切歌 · m 循环模式 · l/点♥ 喜欢 · r 重新漫游 · / 搜索 · q 退出并停止"
+	msg := "1-4/tab 切换 · j/k 移动 · enter 播放 · space 播放/暂停 · n/p 切歌 · m 循环模式 · l/点♥ 喜欢 · r 换一批 · / 搜索 · q 退出并停止"
 	if m.err != nil {
 		msg = errStyle.Render("错误: " + m.err.Error())
 	} else if m.message != "" {
@@ -974,3 +1012,8 @@ func volumeBar(vol int) string {
 // string and layout measures exactly this string, so the two halves cannot
 // drift off their hit boxes.
 func volumeStepLabel() string { return "− / +" }
+
+// rerollLabel is the explicit "换一批" control. Like the volume label, View
+// renders this exact string and layout measures it, so a click lands on what
+// the person sees.
+const rerollLabel = "⟳ 换一批"

@@ -91,6 +91,9 @@ func TestLayoutHit(t *testing.T) {
 		// offset put the heart a cell right of its glyph, so clicks missed.
 		{l.volDownStart, l.controlRow, ClickVolDown},
 		{l.volUpStart, l.controlRow, ClickVolUp},
+		// 换一批 sits after the volume steps and must be clickable end to end.
+		{l.rerollStart, l.controlRow, ClickReroll},
+		{l.rerollStart + l.rerollWidth - 1, l.controlRow, ClickReroll},
 	}
 	for _, tt := range tests {
 		if got := l.hit(tt.x, tt.y); got != tt.want {

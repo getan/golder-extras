@@ -99,6 +99,11 @@ func (d Daemon) handle(ctx context.Context, svc *Service, req daemon.Request) (a
 			return nil, err
 		}
 		return svc.Roam(p.Limit)
+	case "roam_reroll":
+		// 换一批: the person asked for a different batch, not more of this
+		// one. Fetch a fresh batch and restart the endless queue from it, so
+		// the list on screen and the music being played agree.
+		return d.roamReroll(ctx, svc)
 	case "playlists":
 		var p playlistsParams
 		if err := daemon.DecodeParams(req, &p); err != nil {
@@ -347,6 +352,40 @@ func (d Daemon) refillEndless(ctx context.Context, svc *Service, logf func(strin
 	}
 }
 
+// roamReroll replaces the endless queue with a freshly drawn batch and starts
+// it. It is the explicit "换一批" action: unlike refillEndless it discards
+// what is queued, because the person asked for different songs, not more of
+// the same run.
+func (d Daemon) roamReroll(ctx context.Context, svc *Service) (any, error) {
+	// Ask for a full batch; Roam loops the one-song-per-call endpoint itself.
+	songs, err := svc.Roam(20)
+	if err != nil {
+		return nil, err
+	}
+	if len(songs) == 0 {
+		return nil, fmt.Errorf("漫游没有返回可播放的歌曲")
+	}
+	tracks := make([]player.Track, 0, len(songs))
+	for _, s := range songs {
+		tracks = append(tracks, player.Track{ID: s.ID, Name: s.Name,
+			Artist: strings.Join(s.Artists, " / ")})
+	}
+	// Resolve the first track before touching the queue: a failed resolve must
+	// leave the current music playing rather than stopping it.
+	u, err := svc.api.SongURL(tracks[0].ID, 0)
+	if err != nil || u.URL == "" {
+		return nil, fmt.Errorf("漫游第一批歌曲无法解析播放地址（可能受版权限制）；请再试一次")
+	}
+	d.Queue.Replace(tracks)
+	d.Queue.SetEndless(true)
+	first := tracks[0]
+	first.URL = u.URL
+	if err := d.Player.Play(ctx, first); err != nil {
+		return nil, err
+	}
+	return svc.Status(ctx)
+}
+
 // playQueueEntry starts the queue entry with this id and moves the queue cursor
 // to it. The UI's queue view plays by clicking a row, and "next" only means
 // something if the cursor moved with the person rather than staying behind.
@@ -438,6 +477,14 @@ func (d Daemon) step(ctx context.Context, svc *Service, dir int) (any, error) {
 	var t *player.Track
 	if dir > 0 {
 		t = d.Queue.Next()
+		// Pressing next on the last row used to fail with "no next track"
+		// even when autoplay would have refilled the queue a moment later.
+		// 漫游 is a stream: fetching the next batch here is what makes the
+		// button behave like the autoplay it sits beside.
+		if t == nil && d.Queue.Endless() && d.Queue.AtEnd() {
+			d.refillEndless(ctx, svc, func(string, ...any) {})
+			t = d.Queue.Next()
+		}
 	} else {
 		t = d.Queue.Prev()
 	}

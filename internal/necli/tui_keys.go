@@ -116,6 +116,7 @@ const (
 	ClickHeart
 	ClickVolDown
 	ClickVolUp
+	ClickReroll
 	ClickRepeat
 	ClickSearchBox
 )
@@ -145,6 +146,8 @@ type layout struct {
 	volDownWidth  int
 	volUpStart    int
 	volUpWidth    int
+	rerollStart   int
+	rerollWidth   int
 }
 
 func (l layout) hit(x, y int) clickTarget {
@@ -173,6 +176,8 @@ func (l layout) hit(x, y int) clickTarget {
 			return ClickVolDown
 		case x >= l.volUpStart && x < l.volUpStart+l.volUpWidth:
 			return ClickVolUp
+		case x >= l.rerollStart && x < l.rerollStart+l.rerollWidth:
+			return ClickReroll
 		}
 		return ClickNone
 	}
