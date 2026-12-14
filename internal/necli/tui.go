@@ -256,6 +256,12 @@ func (m *TUI) toggleLike() tea.Cmd {
 		m.message = "没有在播放的歌曲"
 		return nil
 	}
+	// A like is a write against the account. Without a session the request
+	// fails server-side and the click looks broken, so say what is missing.
+	if !m.status.Account.LoggedIn {
+		m.message = "未登录：运行 golder-netease up 扫码登录后才能喜欢"
+		return nil
+	}
 	want := !(m.likedKnown && m.likedNow)
 	return func() tea.Msg {
 		var conf Confirmation
