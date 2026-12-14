@@ -85,7 +85,17 @@ func ensurePrivateDir(dir string) error {
 		return fmt.Errorf("%s is a symbolic link; refusing to keep credentials there", dir)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create state directory: %w", err)
+		// MkdirAll's own text ("mkdir ...: file exists") names the leaf even
+		// when a *parent* is the blocker, which reads as a contradiction: the
+		// directory obviously exists, so what is wrong? Find the first path
+		// component that exists and is not a directory, and name it. A sandbox
+		// HOME with a file at .local/state is exactly how this surfaced.
+		if blocker := firstNonDir(dir); blocker != "" {
+			return fmt.Errorf("cannot create %s: %s exists and is not a directory; "+
+				"remove it or point --state (or $GOLDER_BILIBILI_HOME) somewhere writable",
+				dir, blocker)
+		}
+		return fmt.Errorf("create state directory %s: %w", dir, err)
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -100,6 +110,23 @@ func ensurePrivateDir(dir string) error {
 		}
 	}
 	return nil
+}
+
+// firstNonDir returns the deepest existing path component of dir that is not a
+// directory, or "" when every existing component is one.
+func firstNonDir(dir string) string {
+	clean := filepath.Clean(dir)
+	var parts []string
+	for p := clean; p != "." && p != string(filepath.Separator); p = filepath.Dir(p) {
+		parts = append(parts, p)
+	}
+	// Walk from the root down so the report names the outermost blocker.
+	for i := len(parts) - 1; i >= 0; i-- {
+		if info, err := os.Lstat(parts[i]); err == nil && !info.IsDir() {
+			return parts[i]
+		}
+	}
+	return ""
 }
 
 // HasSession reports whether a login is already stored.
