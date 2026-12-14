@@ -83,14 +83,29 @@ func tick() tea.Cmd {
 
 // RunTUI starts the full-screen client.
 func RunTUI(ctx context.Context, state State) error {
+	m := newTUI(ctx, state)
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+	_, err := p.Run()
+	return err
+}
+
+// newTUI builds the model with every per-view slice allocated.
+//
+// items is indexed by the view number as soon as the first list arrives, so a
+// nil slice panicked on the very first load ("index out of range [0] with
+// length 0"). The constructor is the one place that allocation happens; a bare
+// &TUI{} literal is exactly how the crash was introduced.
+func newTUI(ctx context.Context, state State) *TUI {
 	ti := textinput.New()
 	ti.Placeholder = "搜索视频…"
 	ti.CharLimit = 120
 	ti.Prompt = "⌕ "
-	m := &TUI{ctx: ctx, state: state, query: ti}
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
-	_, err := p.Run()
-	return err
+	return &TUI{
+		ctx:   ctx,
+		state: state,
+		query: ti,
+		items: make([][]bapi.Video, viewCount),
+	}
 }
 
 func (m *TUI) Init() tea.Cmd {
@@ -165,7 +180,33 @@ func (m *TUI) list(v int) []bapi.Video {
 	if v < 0 || v >= viewCount {
 		return nil
 	}
+	if v >= len(m.items) {
+		return nil
+	}
 	return m.items[v]
+}
+
+// setItems stores one view's rows. Every write goes through here so a model
+// built as a bare literal cannot re-introduce the nil-slice panic.
+func (m *TUI) setItems(v int, got []bapi.Video) {
+	if v < 0 || v >= viewCount {
+		return
+	}
+	if len(m.items) < viewCount {
+		grown := make([][]bapi.Video, viewCount)
+		copy(grown, m.items)
+		m.items = grown
+	}
+	m.items[v] = got
+	m.loaded[v] = true
+}
+
+// viewName is the tab label for a view, safe for any value.
+func viewName(v int) string {
+	if v < 0 || v >= len(viewNames) {
+		return ""
+	}
+	return viewNames[v]
 }
 
 func (m *TUI) len() int { return len(m.list(m.view)) }
@@ -193,9 +234,9 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.err = nil
-		m.items[msg.view], m.loaded[msg.view] = msg.got, true
+		m.setItems(msg.view, msg.got)
 		m.cursor, m.offset = 0, 0
-		m.msg = fmt.Sprintf("%s：%d 个结果", viewNames[msg.view], len(msg.got))
+		m.msg = fmt.Sprintf("%s：%d 个结果", viewName(msg.view), len(msg.got))
 		return m, nil
 	case actionMsg:
 		m.status = msg.st
