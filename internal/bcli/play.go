@@ -25,8 +25,9 @@ import (
 // DASH serves video and audio as two URLs; --audio-file binds them on the same
 // load, so no muxing step is needed.
 func mpvArgs(stream bapi.Stream, title string) []string {
+	vo := videoOutput()
 	args := []string{
-		"--vo=" + videoOutput(),
+		"--vo=" + vo,
 		// term-osd-bar draws a seek bar inside the terminal output. tct has no
 		// window, so without this there is no progress indicator at all: the
 		// terminal only shows frames.
@@ -43,6 +44,19 @@ func mpvArgs(stream bapi.Stream, title string) []string {
 		// buttons, so the keys are the only control surface.
 		"--input-default-bindings",
 		"--input-vo-keyboard=yes",
+	}
+	if vo == "kitty" {
+		// Frames travel through shared memory instead of the pty. Without this
+		// the VO writes ~2 MB/s of base64 graphics sequences; the terminal
+		// multiplexer spends all its time forwarding them and stops handling
+		// keys — the whole UI goes deaf until mpv exits.
+		if os.Getenv("GOLDER_BILI_KITTY_SHM") != "0" {
+			args = append(args, "--vo-kitty-use-shm=yes")
+		}
+		// Stay on the primary screen. A pane switching to the alternate screen
+		// is passed through to the outer terminal, which hides TUIOS's own UI
+		// and leaves the keyboard looking dead.
+		args = append(args, "--vo-kitty-alt-screen=no")
 	}
 	if title != "" {
 		args = append(args, "--title="+title)

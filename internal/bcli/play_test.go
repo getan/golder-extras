@@ -66,3 +66,42 @@ func TestTitleFor(t *testing.T) {
 		t.Fatalf("height-less title = %q", flat)
 	}
 }
+
+// TestMPVArgsKittyUsesSharedMemory: the pty must not carry the frames. Kitty's
+// direct transmission floods the multiplexer (~10MB in 5s), which starves its
+// event loop and kills key handling everywhere; shared memory cuts that to a
+// few kilobytes of names.
+func TestMPVArgsKittyUsesSharedMemory(t *testing.T) {
+	t.Setenv("GOLDER_BILI_VO", "kitty")
+	t.Setenv("GOLDER_BILI_KITTY_SHM", "")
+	joined := strings.Join(mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, ""), " ")
+	for _, want := range []string{"--vo=kitty", "--vo-kitty-use-shm=yes", "--vo-kitty-alt-screen=no"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %s: %s", want, joined)
+		}
+	}
+}
+
+// TestMPVArgsKittyShmEscapeHatch: a terminal without shared-memory support gets
+// a black picture, so the person needs a documented way back to direct frames.
+func TestMPVArgsKittyShmEscapeHatch(t *testing.T) {
+	t.Setenv("GOLDER_BILI_VO", "kitty")
+	t.Setenv("GOLDER_BILI_KITTY_SHM", "0")
+	joined := strings.Join(mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, ""), " ")
+	if strings.Contains(joined, "--vo-kitty-use-shm=yes") {
+		t.Fatalf("shared memory must be off when GOLDER_BILI_KITTY_SHM=0: %s", joined)
+	}
+	if !strings.Contains(joined, "--vo-kitty-alt-screen=no") {
+		t.Fatalf("alt-screen suppression is independent of shm: %s", joined)
+	}
+}
+
+// TestMPVArgsTCTHasNoKittyFlags: tct knows none of these options; passing them
+// would make mpv reject the whole command line.
+func TestMPVArgsTCTHasNoKittyFlags(t *testing.T) {
+	t.Setenv("GOLDER_BILI_VO", "tct")
+	joined := strings.Join(mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, ""), " ")
+	if strings.Contains(joined, "--vo-kitty") {
+		t.Fatalf("kitty options leaked into tct: %s", joined)
+	}
+}
