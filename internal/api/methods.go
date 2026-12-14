@@ -289,46 +289,64 @@ func (c *Client) Songs(ids []int64) ([]Song, error) {
 }
 
 // Roam returns a batch of personal-FM recommendations: the "漫游" surface.
+//
+// PersonalFM answers with exactly one song per request (measured: 85ms each),
+// so a "batch" means calling it repeatedly until limit songs are collected or
+// the provider starts repeating itself. Without this loop 漫游 was a
+// one-song list, which is why it looked like it stopped after a few tracks.
+//
 // The response mixes the newer ar/al/dt field names with the older
 // artists/album/duration ones, so both are accepted.
 func (c *Client) Roam(limit int) ([]Song, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	s := &service.PersonalFmService{}
-	code, body := s.PersonalFm()
-	var w wirePersonalFM
-	if err := check(code, body, "roam", &w); err != nil {
-		return nil, err
-	}
-	out := make([]Song, 0, len(w.Data))
-	for _, d := range w.Data {
-		song := Song{ID: d.ID, Name: d.Name, Duration: d.Duration}
-		if song.Duration == 0 {
-			song.Duration = d.DT
+	out := make([]Song, 0, limit)
+	seen := make(map[int64]bool, limit)
+	// Bound the loop: a provider that only repeats one song must terminate
+	// rather than spin until the limit is reached.
+	for calls := 0; len(out) < limit && calls < limit*2+4; calls++ {
+		s := &service.PersonalFmService{}
+		code, body := s.PersonalFm()
+		var w wirePersonalFM
+		if err := check(code, body, "roam", &w); err != nil {
+			if len(out) > 0 {
+				break // a partial batch beats an error once songs are in hand
+			}
+			return nil, err
 		}
-		song.Album = d.Album.Name
-		if song.Album == "" {
-			song.Album = d.AL.Name
-		}
-		song.PicURL = d.Album.PicURL
-		if song.PicURL == "" {
-			song.PicURL = d.AL.PicURL
-		}
-		for _, a := range d.Artists {
-			song.Artists = append(song.Artists, a.Name)
-		}
-		if len(song.Artists) == 0 {
-			for _, a := range d.AR {
+		added := 0
+		for _, d := range w.Data {
+			if d.ID <= 0 || seen[d.ID] {
+				continue
+			}
+			song := Song{ID: d.ID, Name: d.Name, Duration: d.Duration}
+			if song.Duration == 0 {
+				song.Duration = d.DT
+			}
+			song.Album = d.Album.Name
+			if song.Album == "" {
+				song.Album = d.AL.Name
+			}
+			song.PicURL = d.Album.PicURL
+			if song.PicURL == "" {
+				song.PicURL = d.AL.PicURL
+			}
+			for _, a := range d.Artists {
 				song.Artists = append(song.Artists, a.Name)
 			}
-		}
-		if song.ID > 0 {
+			if len(song.Artists) == 0 {
+				for _, a := range d.AR {
+					song.Artists = append(song.Artists, a.Name)
+				}
+			}
+			seen[d.ID] = true
 			out = append(out, song)
+			added++
 		}
-	}
-	if len(out) > limit {
-		out = out[:limit]
+		if added == 0 {
+			break // provider has nothing new; stop instead of asking again
+		}
 	}
 	return out, nil
 }

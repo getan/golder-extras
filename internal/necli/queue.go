@@ -18,6 +18,10 @@ type Queue struct {
 	tracks  []player.Track
 	pos     int // index of the current track, -1 when nothing is loaded
 	current int64
+	// endless marks a queue that may be extended from a provider (personal FM).
+	// It is a plain bool rather than a callback so the queue stays a data
+	// structure and the daemon keeps the network.
+	endless bool
 }
 
 // NewQueue returns an empty queue.
@@ -30,6 +34,46 @@ func (q *Queue) Replace(tracks []player.Track) {
 	q.tracks = append([]player.Track(nil), tracks...)
 	q.pos = -1
 	q.current = 0
+}
+
+// SetEndless records whether this queue can be extended by its provider.
+func (q *Queue) SetEndless(v bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.endless = v
+}
+
+// Endless reports whether the provider refills this queue.
+func (q *Queue) Endless() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.endless
+}
+
+// Append adds tracks after the existing ones and reports how many were added
+// and where the first new entry sits. Existing ids are skipped: the personal
+// FM endpoint happily repeats a song across batches, and a queue that plays it
+// twice looks broken.
+func (q *Queue) Append(tracks []player.Track) (added, first int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	seen := make(map[int64]bool, len(q.tracks))
+	for _, t := range q.tracks {
+		seen[t.ID] = true
+	}
+	first = len(q.tracks)
+	for _, t := range tracks {
+		if t.ID == 0 || seen[t.ID] {
+			continue
+		}
+		seen[t.ID] = true
+		q.tracks = append(q.tracks, t)
+		added++
+	}
+	if added == 0 {
+		first = -1
+	}
+	return added, first
 }
 
 // Len returns the number of entries.
@@ -145,6 +189,14 @@ func (q *Queue) Current() *player.Track {
 	}
 	t := q.tracks[q.pos]
 	return &t
+}
+
+// AtEnd reports whether the cursor sits on the last entry, which is the moment
+// a provider-fed queue may be extended.
+func (q *Queue) AtEnd() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.tracks) > 0 && q.pos >= len(q.tracks)-1
 }
 
 // ShuffleNext returns a random entry other than the current one when the queue

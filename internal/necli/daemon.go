@@ -263,6 +263,12 @@ func (d Daemon) autoAdvance(ctx context.Context, svc *Service, p player.Player, 
 			}
 			mu.Lock()
 			mode := d.Repeat.get()
+			// Personal FM answers with only a handful of songs per call. When a
+			// provider-fed queue reaches its end, ask for another batch and
+			// append it; otherwise 漫游 stops after eight tracks or loops them.
+			if mode == RepeatLoop {
+				d.refillEndless(ctx, svc, logf)
+			}
 			// A queue entry can be unplayable (region, VIP, withdrawn). One bad
 			// entry must not leave the player stopped: walk to the next
 			// candidate, bounded by the queue length so a fully unplayable
@@ -276,6 +282,14 @@ func (d Daemon) autoAdvance(ctx context.Context, svc *Service, p player.Player, 
 				case mode == RepeatShuffle:
 					next = d.Queue.ShuffleNext(func(n int) int { return rand.IntN(n) })
 				default:
+					// Prefer the appended tail; wrap only when the refill had
+					// nothing new (the endpoint repeats itself).
+					if d.Queue.Endless() {
+						if t := d.Queue.Next(); t != nil {
+							next = t
+							break
+						}
+					}
 					next = d.Queue.WrapNext()
 				}
 				if next == nil {
@@ -302,6 +316,34 @@ func (d Daemon) autoAdvance(ctx context.Context, svc *Service, p player.Player, 
 			}
 			mu.Unlock()
 		}
+	}
+}
+
+// refillEndless asks the provider for another batch and appends it to a
+// provider-fed queue. Personal FM is a stream, not a fixed list: each call
+// answers a handful of songs, so "play on" means fetching the next handful
+// rather than looping what we already have. URLs are resolved lazily by the
+// caller, so this stays one cheap request.
+func (d Daemon) refillEndless(ctx context.Context, svc *Service, logf func(string, ...any)) {
+	// Only at the tail: a manual "next" in the middle of the list must not
+	// quietly append songs the person has not asked for yet.
+	if !d.Queue.Endless() || !d.Queue.AtEnd() {
+		return
+	}
+	// PersonalFM is one song per call; ask for a small handful so playback
+	// always has a runway without a long pause when the queue runs dry.
+	songs, err := svc.Roam(6)
+	if err != nil || len(songs) == 0 {
+		logf("roam refill: %v", err)
+		return
+	}
+	tracks := make([]player.Track, 0, len(songs))
+	for _, s := range songs {
+		tracks = append(tracks, player.Track{ID: s.ID, Name: s.Name,
+			Artist: strings.Join(s.Artists, " / ")})
+	}
+	if added, _ := d.Queue.Append(tracks); added == 0 {
+		logf("roam refill: provider repeated itself (%d songs)", len(songs))
 	}
 }
 
@@ -378,6 +420,7 @@ func (d Daemon) playList(ctx context.Context, svc *Service, p playListParams) (a
 		tracks = append(tracks, player.Track{ID: it.ID, Name: it.Name, Artist: it.Artist})
 	}
 	d.Queue.Replace(tracks)
+	d.Queue.SetEndless(p.Endless)
 	t := d.Queue.Jump(start)
 	if t == nil {
 		return nil, fmt.Errorf("the list is empty")
@@ -492,6 +535,11 @@ type playListParams struct {
 	// (unplayable entries are dropped), so an index alone points at the wrong
 	// song. Start remains as a fallback for callers that only have an index.
 	StartID int64 `json:"start_id,omitempty"`
+	// Endless marks a provider-refilled list: personal FM answers with a small
+	// batch, so at the end of the queue the daemon asks for another batch
+	// instead of wrapping to the first song. Without this, 漫游 stopped after
+	// the handful of songs one PersonalFm call returns.
+	Endless bool `json:"endless,omitempty"`
 }
 
 type playListItem struct {

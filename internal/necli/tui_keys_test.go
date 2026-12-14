@@ -87,7 +87,10 @@ func TestLayoutHit(t *testing.T) {
 		{l.volumeStart + l.volumeWidth - 1, l.controlRow, ClickVolumeBar},
 		{l.heartStart, l.controlRow, ClickHeart},
 		{l.prevStart + l.prevWidth + 1, l.controlRow, ClickNone},
-		{l.volumeStart + l.volumeWidth, l.controlRow, ClickNone},
+		// One space past the bar, then the heart, then "− / +". The old +3
+		// offset put the heart a cell right of its glyph, so clicks missed.
+		{l.volDownStart, l.controlRow, ClickVolDown},
+		{l.volUpStart, l.controlRow, ClickVolUp},
 	}
 	for _, tt := range tests {
 		if got := l.hit(tt.x, tt.y); got != tt.want {

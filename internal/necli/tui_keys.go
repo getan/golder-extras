@@ -114,6 +114,8 @@ const (
 	ClickNext
 	ClickVolumeBar
 	ClickHeart
+	ClickVolDown
+	ClickVolUp
 	ClickRepeat
 	ClickSearchBox
 )
@@ -138,6 +140,11 @@ type layout struct {
 	volumeStart   int
 	volumeWidth   int
 	heartStart    int
+	heartWidth    int
+	volDownStart  int
+	volDownWidth  int
+	volUpStart    int
+	volUpWidth    int
 }
 
 func (l layout) hit(x, y int) clickTarget {
@@ -162,6 +169,10 @@ func (l layout) hit(x, y int) clickTarget {
 			return ClickVolumeBar
 		case x >= l.heartStart && x < l.heartStart+1:
 			return ClickHeart
+		case x >= l.volDownStart && x < l.volDownStart+l.volDownWidth:
+			return ClickVolDown
+		case x >= l.volUpStart && x < l.volUpStart+l.volUpWidth:
+			return ClickVolUp
 		}
 		return ClickNone
 	}

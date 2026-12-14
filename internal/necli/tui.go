@@ -304,7 +304,10 @@ func (m *TUI) play(i int) tea.Cmd {
 		items = append(items, playListItem{ID: s.ID, Name: s.Name,
 			Artist: strings.Join(s.Artists, " / ")})
 	}
-	return m.call("play_list", playListParams{Tracks: items, Start: i, StartID: list[i].ID})
+	// Roam is personal FM: the daemon should fetch another batch at the end
+	// instead of looping the handful of songs one call returns.
+	return m.call("play_list", playListParams{Tracks: items, Start: i,
+		StartID: list[i].ID, Endless: m.view == viewRoam})
 }
 
 func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -338,6 +341,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case queueMsg:
 		m.queue, m.err = msg.q, msg.er
+		m.growRoamFromQueue()
 		return m, nil
 	case lyricsMsg:
 		if msg.id == m.lyricsFor {
@@ -510,6 +514,32 @@ func (m *TUI) setView(v int) {
 	m.query.Blur()
 }
 
+// growRoamFromQueue keeps the 漫游 tab showing what will actually play. The
+// daemon appends a fresh PersonalFM batch when the queue reaches its end; the
+// list follows, so scrolling down reveals those songs instead of a list that
+// ends while music keeps coming.
+func (m *TUI) growRoamFromQueue() {
+	if len(m.roam) == 0 || len(m.queue.Tracks) <= len(m.roam) {
+		return
+	}
+	known := make(map[int64]bool, len(m.roam))
+	for _, s := range m.roam {
+		known[s.ID] = true
+	}
+	for _, t := range m.queue.Tracks {
+		if t.ID == 0 || known[t.ID] {
+			continue
+		}
+		known[t.ID] = true
+		artist := t.Artist
+		var artists []string
+		if artist != "" {
+			artists = strings.Split(artist, " / ")
+		}
+		m.roam = append(m.roam, api.Song{ID: t.ID, Name: t.Name, Artists: artists})
+	}
+}
+
 func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
@@ -549,6 +579,10 @@ func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, m.call("volume", volumeParams{Percent: clampVolume(frac)})
 	case ClickHeart:
 		return m, m.toggleLike()
+	case ClickVolDown:
+		return m, m.call("volume", volumeParams{Percent: clampVolume(m.status.Volume - 5)})
+	case ClickVolUp:
+		return m, m.call("volume", volumeParams{Percent: clampVolume(m.status.Volume + 5)})
 	case ClickRepeat:
 		m.repeat = m.repeat.next()
 		return m, m.setRepeat(m.repeat)
@@ -680,7 +714,18 @@ func (m *TUI) layout() layout {
 	l.repeatStart, l.repeatWidth = x, lipgloss.Width(repeat)
 	x += l.repeatWidth + 2
 	l.volumeStart = x
-	l.heartStart = l.volumeStart + l.volumeWidth + 3
+	x += l.volumeWidth + 2
+	// The heart and the − / + control are measured from the same strings View
+	// renders, separated by the same two spaces. The old +3 put the heart one
+	// cell right of where it was drawn, so every click missed it.
+	l.heartStart, l.heartWidth = x, 1
+	x += l.heartWidth + 2
+	// "− / +" is rendered as one dim label; the − and + halves are separate
+	// hit boxes inside it, so both the string and the geometry come from here.
+	step := volumeStepLabel()
+	l.volDownStart, l.volDownWidth = x, lipgloss.Width("−")
+	l.volUpStart = x + lipgloss.Width(step) - lipgloss.Width("+")
+	l.volUpWidth = lipgloss.Width("+")
 	rows := m.lyricRows()
 	l.tabsRow = 2 + rows
 	l.searchRow = l.tabsRow + 1
@@ -830,6 +875,8 @@ func (m *TUI) View() string {
 	}
 
 	prevLabel, playLabel, nextLabel, repeatLabel := m.controlLabels()
+	// The clickable − / + label is one visible string, rendered from here and
+	// measured by layout(), so the two can never drift apart again.
 	fmt.Fprintf(&b, "%s  %s  %s  %s  %s  %s  %s\n",
 		dimStyle.Render(prevLabel),
 		activeStyle.Render(playLabel),
@@ -837,7 +884,7 @@ func (m *TUI) View() string {
 		activeStyle.Render(repeatLabel),
 		volumeBar(m.status.Volume),
 		heart(m.likedNow, m.likedKnown),
-		dimStyle.Render("− / +"))
+		dimStyle.Render(volumeStepLabel()))
 
 	msg := "1-4/tab 切换 · j/k 移动 · enter 播放 · space 播放/暂停 · n/p 切歌 · m 循环模式 · l/点♥ 喜欢 · r 重新漫游 · / 搜索 · q 退出并停止"
 	if m.err != nil {
@@ -916,3 +963,8 @@ func volumeBar(vol int) string {
 	return dimStyle.Render("[") + activeStyle.Render(strings.Repeat("█", filled)) +
 		dimStyle.Render(strings.Repeat("░", width-filled)+"]")
 }
+
+// volumeStepLabel is the clickable "− / +" control. View renders exactly this
+// string and layout measures exactly this string, so the two halves cannot
+// drift off their hit boxes.
+func volumeStepLabel() string { return "− / +" }
