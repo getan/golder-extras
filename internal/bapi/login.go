@@ -91,23 +91,27 @@ func (q *QRLogin) Poll(ctx context.Context, key string) (QRState, error) {
 	}
 	switch w.Data.Code {
 	case 0:
-		// Visit the cross-domain URL unconditionally. It is what swaps the
-		// visitor cookie for the personal one, and the poll answer only carries
-		// it on the first confirmation. Gating this on !HasSession() was the
-		// login bug: the visitor bootstrap leaves a SESSDATA in the jar (a
-		// guest session), so HasSession() was already true and the URL was
-		// never visited. The daemon then received the guest cookie and nav
-		// refused it with "the cookie was not accepted".
+		// The poll answer carries the cross-domain login URL, and that URL's
+		// query is the session: Bilibili hands SESSDATA back as parameters, not
+		// only as Set-Cookie. Adopt them directly — the jar cannot be trusted
+		// here, because the guest handshake planted its own SESSDATA on
+		// .bilibili.com and cookiejar's per-host storage made the two
+		// indistinguishable by name.
+		adopted := false
 		if w.Data.URL != "" {
-			if _, err := q.c.raw(ctx, http.MethodGet, w.Data.URL, nil); err != nil {
+			if sess, err := sessionFromLoginURL(w.Data.URL); err == nil {
+				q.c.adopt(sess)
+				adopted = true
+			}
+			// Also visit it: some confirmations only arrive as Set-Cookie.
+			if _, err := q.c.raw(ctx, http.MethodGet, w.Data.URL, nil); err != nil && !adopted {
 				return 0, fmt.Errorf("bilibili: finishing login: %w", err)
 			}
 		}
-		// passport scopes the session cookies to its own host; nav is answered
-		// by api.bilibili.com, which cannot see them. Replant what the jar
-		// collected onto every host this client talks to, exactly as seeding a
-		// pasted cookie does, before asking nav who we are.
-		q.c.reseedAllHosts()
+		if !adopted {
+			// No URL in the answer: fall back to whatever the jar collected.
+			q.c.reseedAllHosts()
+		}
 		// A guest SESSDATA is not a login. Ask nav who the session is; only a
 		// real account counts as confirmed. Allow a moment for the account
 		// binding to settle instead of failing on the first read.
@@ -124,11 +128,8 @@ func (q *QRLogin) Poll(ctx context.Context, key string) (QRState, error) {
 			}
 		}
 		if !acct.LoggedIn {
-			if !q.c.HasSession() {
-				return 0, fmt.Errorf("bilibili: the scan was confirmed but no cookie was issued; try again")
-			}
-			return 0, fmt.Errorf("bilibili: the scan was confirmed but the session is still a visitor; " +
-				"confirm on the phone, then retry login")
+			return 0, fmt.Errorf("bilibili: the scan was confirmed but nav still reports a visitor (%s); "+
+				"try again", q.c.navDiagnostic(ctx))
 		}
 		return QRConfirmed, nil
 	case 86101:
@@ -185,4 +186,111 @@ func (c *Client) VerifyLogin(ctx context.Context) Account {
 	}
 	return Account{LoggedIn: true, UserID: w.Data.Mid, Name: w.Data.Uname,
 		Level: w.Data.Level}
+}
+
+// navDiagnostic renders what nav actually said, for a login failure the user
+// has to understand without a debugger. It reuses one request, so a diagnostic
+// never turns into a retry loop of its own.
+func (c *Client) navDiagnostic(ctx context.Context) string {
+	raw, err := c.raw(ctx, http.MethodGet, apiBase+"/x/web-interface/nav", nil)
+	if err != nil {
+		return "nav request failed: " + err.Error()
+	}
+	var w struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			IsLogin bool `json:"isLogin"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return "nav answer was not JSON"
+	}
+	return fmt.Sprintf("code %d, %q, isLogin=%v", w.Code, strings.TrimSpace(w.Message), w.Data.IsLogin)
+}
+
+// sessionFromLoginURL pulls the session out of the crossDomain login URL.
+//
+// Bilibili answers the confirmation with a URL like
+//
+//	https://passport.biligame.com/x/passport-login/web/crossDomain?\
+//	    DedeUserID=...&DedeUserID__ckMd5=...&Expires=...&SESSDATA=...&bili_jct=...&sid=...
+//
+// These are the session values themselves, URL-encoded. Taking them here is
+// more reliable than scraping the jar: the guest handshake already put a
+// SESSDATA on .bilibili.com, and cookiejar stores one cookie per host, so a
+// per-name walk of the jar cannot tell the guest value from the real one.
+func sessionFromLoginURL(raw string) ([]*http.Cookie, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("bilibili: parse login url: %w", err)
+	}
+	q := u.Query()
+	// Only the query is a session. A URL without SESSDATA is a plain redirect
+	// (Set-Cookie carries the session in that case) and is not an error here.
+	names := []string{"SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid"}
+	var out []*http.Cookie
+	for _, name := range names {
+		v := q.Get(name)
+		if v == "" {
+			continue
+		}
+		if name == "Expires" {
+			continue
+		}
+		out = append(out, &http.Cookie{Name: name, Value: v, Path: "/"})
+	}
+	for _, name := range []string{"SESSDATA"} {
+		if q.Get(name) == "" && len(out) == 0 {
+			return nil, fmt.Errorf("bilibili: the login url carries no session")
+		}
+	}
+	return out, nil
+}
+
+// adopt installs a session taken from the login URL on every host this client
+// uses. The cookies are host-neutral by construction, so cookiejar accepts them
+// for each domain.
+func (c *Client) adopt(cs []*http.Cookie) {
+	if len(cs) == 0 {
+		return
+	}
+	// Expire same-named cookies on every host first. The guest handshake can
+	// leave its own SESSDATA on .bilibili.com; cookiejar keeps both, and a
+	// per-name walk (CookieString, used for the daemon handoff) would otherwise
+	// keep whichever it met first — the guest value — and undo the login.
+	c.expireNames(cs)
+	c.seed(hostNeutral(cs))
+	c.mu.Lock()
+	c.loaded = true
+	c.user = Account{}
+	c.mu.Unlock()
+}
+
+// expireNames removes every jar copy of the named cookies by setting them to
+// empty values in the past, which cookiejar honours as deletion.
+func (c *Client) expireNames(cs []*http.Cookie) {
+	now := time.Now()
+	for _, host := range []string{webBase, apiBase, passportURL, "https://m.bilibili.com"} {
+		u, err := url.Parse(host)
+		if err != nil {
+			continue
+		}
+		// Two deletions per name: a host-only cookie and a domain cookie.
+		// cookiejar matches deletions on name+domain+path, so an expired
+		// host-only cookie does not remove the guest SESSDATA that the home
+		// page set for .bilibili.com.
+		expired := make([]*http.Cookie, 0, len(cs)*2)
+		for _, ck := range cs {
+			expired = append(expired, &http.Cookie{
+				Name: ck.Name, Value: "", Path: "/", MaxAge: -1,
+				Expires: now.Add(-time.Hour),
+			})
+			expired = append(expired, &http.Cookie{
+				Name: ck.Name, Value: "", Path: "/", Domain: ".bilibili.com",
+				MaxAge: -1, Expires: now.Add(-time.Hour),
+			})
+		}
+		c.http.Jar.SetCookies(u, expired)
+	}
 }
