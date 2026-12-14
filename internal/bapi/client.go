@@ -84,17 +84,37 @@ func (c *Client) cookiePath() string { return filepath.Join(c.dir, "cookies.json
 
 // Load restores a saved jar. Missing means "visitor", not an error.
 func (c *Client) Load(ctx context.Context) error {
-	if info, err := os.Stat(c.cookiePath()); err == nil {
+	// Report a session file that exists but cannot be used. Silence here made
+	// "logged in, yet every command says visitor" undiagnosable: the process
+	// fell back to the visitor handshake and looked like a normal guest.
+	path := c.cookiePath()
+	info, statErr := os.Stat(path)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		// Permission denied is not "no session": reporting it as a visitor
+		// hides a real problem behind a normal-looking state.
+		return fmt.Errorf("stat session %s: %w", path, statErr)
+	}
+	if statErr == nil {
 		c.mu.Lock()
 		c.fileSeen = info.ModTime()
 		c.mu.Unlock()
-	}
-	if b, err := os.ReadFile(c.cookiePath()); err == nil {
-		var saved []*http.Cookie
-		if json.Unmarshal(b, &saved) == nil && len(saved) > 0 {
-			c.seed(saved)
-			c.loaded = true
-			return nil
+		b, rerr := os.ReadFile(path)
+		switch {
+		case rerr != nil:
+			return fmt.Errorf("read session %s: %w", path, rerr)
+		case len(b) == 0:
+			// A truncated file is not a session; keep going as a visitor, but
+			// say so through the returned error's caller.
+		default:
+			var saved []*http.Cookie
+			if jerr := json.Unmarshal(b, &saved); jerr != nil {
+				return fmt.Errorf("parse session %s: %w", path, jerr)
+			}
+			if len(saved) > 0 {
+				c.seed(saved)
+				c.loaded = true
+				return nil
+			}
 		}
 	}
 	if err := c.BootstrapVisitor(ctx); err != nil {

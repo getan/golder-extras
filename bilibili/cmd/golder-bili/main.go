@@ -104,6 +104,9 @@ func run(args []string, out, errOut io.Writer) error {
 		// reports the session and the last resolution; "is it playing" is a
 		// question only the process that started mpv can answer.
 		fmt.Fprintf(out, "logged_in=%v visitor=%v\n", st.LoggedIn, st.Visitor)
+		if st.Unknown {
+			fmt.Fprintln(out, "identity unknown: nav could not be read; the saved session is still on disk")
+		}
 		if st.Now != nil {
 			fmt.Fprintf(out, "now: %s (%dp) %s\n", st.Now.Title, st.Now.Height, st.Now.Bvid)
 		}

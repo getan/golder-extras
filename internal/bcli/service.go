@@ -21,6 +21,9 @@ type Service struct {
 	// now is the last resolved item, so the info panel can describe it without
 	// a second resolution (which expires and costs a WBI signature).
 	now *NowPlaying
+	// unknown is set when the identity could not be read; status then says so
+	// instead of claiming the visitor state.
+	unknown bool
 }
 
 // NowPlaying is the video currently loaded, with the facts the UI shows.
@@ -45,13 +48,17 @@ type Resolution struct {
 
 // Status is the session + playback view.
 type Status struct {
-	LoggedIn bool         `json:"logged_in"`
-	Visitor  bool         `json:"visitor"`
-	Name     string       `json:"name,omitempty"`
-	Mid      int64        `json:"mid,omitempty"`
-	Volume   int          `json:"volume"`
-	Now      *NowPlaying  `json:"now,omitempty"`
-	Account  bapi.Account `json:"account"`
+	LoggedIn bool `json:"logged_in"`
+	Visitor  bool `json:"visitor"`
+	// Unknown means nav could not be read, so the session is neither confirmed
+	// signed in nor confirmed a visitor. Reporting it as a visitor hid real
+	// failures behind a normal-looking state.
+	Unknown bool         `json:"unknown,omitempty"`
+	Name    string       `json:"name,omitempty"`
+	Mid     int64        `json:"mid,omitempty"`
+	Volume  int          `json:"volume"`
+	Now     *NowPlaying  `json:"now,omitempty"`
+	Account bapi.Account `json:"account"`
 }
 
 // status is local: no network, so a broken connection never reads as signed out.
@@ -59,7 +66,7 @@ func (s *Service) status() Status {
 	a := s.api.Account()
 	return Status{
 		LoggedIn: a.LoggedIn, Visitor: !a.LoggedIn, Name: a.Name, Mid: a.UserID,
-		Account: a, Now: s.now,
+		Unknown: s.unknown && !a.LoggedIn, Account: a, Now: s.now,
 	}
 }
 

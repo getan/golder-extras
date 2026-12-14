@@ -79,7 +79,10 @@ func (f *fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if err != nil || ck.Value != f.personal {
 			return reply(200, `{"code":-101,"message":"账号未登录","data":{"isLogin":false}}`, nil), nil
 		}
-		return reply(200, `{"code":0,"data":{"isLogin":true,"mid":42,"uname":"tester","level_info":6}}`, nil), nil
+		// level_info is an object in the real answer. A bare 6 here is what let
+		// the int-typed field pass every test while every live login failed.
+		return reply(200, `{"code":0,"data":{"isLogin":true,"mid":42,"uname":"tester",`+
+			`"level_info":{"current_level":6}}}`, nil), nil
 	default:
 		return reply(404, `{}`, nil), nil
 	}

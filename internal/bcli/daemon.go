@@ -4,10 +4,32 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/getan/golder-extras/internal/bapi"
 	"github.com/getan/golder-extras/internal/daemon"
 )
+
+// waitForIdentity asks nav up to three times. The third result is false when no
+// attempt produced a usable answer, which is different from a definite
+// "not signed in": the caller must not record an unknown state as a visitor.
+func waitForIdentity(ctx context.Context, c *bapi.Client) (bapi.Account, string, bool) {
+	var acct bapi.Account
+	var diag string
+	known := false
+	for i := 0; i < 3; i++ {
+		acct, diag, known = c.ReadNav(ctx)
+		if acct.LoggedIn || known {
+			return acct, diag, known
+		}
+		select {
+		case <-ctx.Done():
+			return acct, diag, known
+		case <-time.After(time.Second):
+		}
+	}
+	return acct, diag, known
+}
 
 // Daemon owns the session and the player, and serves one local socket.
 type Daemon struct {
@@ -29,17 +51,24 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	if err := client.Load(ctx); err != nil {
 		logf("session load: %v", err)
 	}
-	if a := client.VerifyLogin(ctx); a.LoggedIn {
+	// A nav read that fails is not a verdict on the session. Asking once and
+	// logging "visitor" on any failure froze a signed-in session into a guest
+	// state for the life of the daemon, which is exactly how `up` kept showing
+	// a visitor after a successful login.
+	svc := &Service{api: client}
+	if a, diag, known := waitForIdentity(ctx, client); a.LoggedIn {
 		client.SetAccount(a)
 		logf("session: signed in as %s", a.Name)
+	} else if known {
+		logf("session: visitor (%s)", diag)
 	} else {
-		logf("session: visitor (480P; log in for higher quality)")
+		svc.unknown = true
+		logf("session: unknown — could not read nav (%s); will retry on demand", diag)
 	}
+
 	// No player here: this process is detached and its stdout is a log file,
 	// so an mpv child could only lose its frames. The terminal side owns the
 	// picture; the daemon owns the session and the URL resolution.
-	svc := &Service{api: client}
-
 	var mu sync.Mutex
 	return daemon.Serve(ctx, d.State, func(ctx context.Context, req daemon.Request) (any, error) {
 		mu.Lock()
@@ -51,11 +80,16 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 		if reloaded, err := client.ReloadIfChanged(ctx); err != nil {
 			logf("session reload: %v", err)
 		} else if reloaded {
-			if a := client.VerifyLogin(ctx); a.LoggedIn {
+			if a, diag, known := waitForIdentity(ctx, client); a.LoggedIn {
 				client.SetAccount(a)
+				svc.unknown = false
 				logf("session reloaded: signed in as %s", a.Name)
+			} else if known {
+				svc.unknown = false
+				logf("session reloaded: visitor (%s)", diag)
 			} else {
-				logf("session reloaded: still a visitor")
+				svc.unknown = true
+				logf("session reloaded: identity unknown (%s)", diag)
 			}
 		}
 		switch req.Method {

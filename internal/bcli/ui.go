@@ -33,6 +33,8 @@ func RunLineUI(ctx context.Context, state State, in io.Reader, out io.Writer) er
 	fmt.Fprintln(out, "哔哩哔哩  golder-bilibili", Version)
 	if st.LoggedIn {
 		fmt.Fprintf(out, "signed in as %s (%d)\n", st.Name, st.Mid)
+	} else if st.Unknown {
+		fmt.Fprintln(out, "identity unknown: nav could not be read; a saved session may still be valid")
 	} else {
 		fmt.Fprintln(out, "visitor: 480P; run `golder-bilibili login` for 1080P")
 	}

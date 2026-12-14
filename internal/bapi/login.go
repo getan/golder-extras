@@ -133,13 +133,19 @@ func (q *QRLogin) Poll(ctx context.Context, key string) (QRState, error) {
 		// A guest SESSDATA is not a login, so confirm with nav when it answers
 		// in time. nav lags the phone by a moment; wait for it in bounded steps
 		// instead of writing off a session that nav accepts a second later.
-		acct, diag := q.c.waitForNav(ctx)
-		if !acct.LoggedIn {
-			return 0, fmt.Errorf("bilibili: the scan was confirmed and the session is saved, but nav has not "+
-				"accepted it yet (%s); run `golder-bilibili up` in a moment", diag)
+		acct, diag, known := q.c.waitForNav(ctx)
+		if acct.LoggedIn {
+			q.c.SetAccount(acct)
+			return QRConfirmed, nil
 		}
-		q.c.SetAccount(acct)
-		return QRConfirmed, nil
+		if known {
+			// nav answered and said "not signed in": a guest cookie survived.
+			return 0, fmt.Errorf("bilibili: the scan was confirmed but nav still sees a visitor (%s); "+
+				"the session file is saved — try `golder-bilibili login` again", diag)
+		}
+		// nav could not be read: that is not a verdict on the session.
+		return 0, fmt.Errorf("bilibili: the scan was confirmed and the session is saved, but nav could not be "+
+			"read (%s); run `golder-bilibili up` and it will use the saved session", diag)
 	case 86101:
 		return QRWaiting, nil
 	case 86090:
@@ -182,29 +188,39 @@ const navGrace = 8 * time.Second
 // waitForNav asks nav who the session is, re-reading for up to navGrace. It
 // returns the last reading and a description of it, so the caller can report
 // exactly what nav said instead of contradicting it.
-func (c *Client) waitForNav(ctx context.Context) (Account, string) {
+func (c *Client) waitForNav(ctx context.Context) (Account, string, bool) {
 	deadline := time.Now().Add(navGrace)
 	var last Account
 	diag := "nav did not answer"
+	known := false
+	wait := 500 * time.Millisecond
 	for {
-		last, diag = c.verifyOnce(ctx)
+		last, diag, known = c.ReadNav(ctx)
 		if last.LoggedIn || time.Now().After(deadline) {
-			return last, diag
+			return last, diag, known
 		}
 		select {
 		case <-ctx.Done():
-			return last, diag
-		case <-time.After(500 * time.Millisecond):
+			return last, diag, known
+		case <-time.After(wait):
+			// Back off: eight seconds of half-second reads hammered nav 16
+			// times right after a login, which is when risk control is most
+			// likely to answer with something that is not JSON.
+			if wait < 2*time.Second {
+				wait *= 2
+			}
 		}
 	}
 }
 
-// verifyOnce is VerifyLogin plus the diagnostic of the same answer, so the two
-// can never disagree.
-func (c *Client) verifyOnce(ctx context.Context) (Account, string) {
+// ReadNav asks nav who the session is. The third result says whether the answer
+// was usable: false means the request failed or the body was not JSON, which is
+// NOT the same as "not signed in". Conflating the two made a transient failure
+// look like a permanent visitor and left the daemon stuck in it.
+func (c *Client) ReadNav(ctx context.Context) (Account, string, bool) {
 	raw, err := c.raw(ctx, http.MethodGet, c.apiBase+"/x/web-interface/nav", nil)
 	if err != nil {
-		return Account{}, "nav request failed: " + err.Error()
+		return Account{}, "nav request failed: " + err.Error(), false
 	}
 	var w struct {
 		Code    int    `json:"code"`
@@ -213,23 +229,31 @@ func (c *Client) verifyOnce(ctx context.Context) (Account, string) {
 			IsLogin bool   `json:"isLogin"`
 			Mid     int64  `json:"mid"`
 			Uname   string `json:"uname"`
-			Level   int    `json:"level_info"`
+			// nav sends level_info as an object, not a number:
+			// {"current_level":5,"current_min":0,...}. Declaring it as an int
+			// made json.Unmarshal fail on every signed-in answer, and the error
+			// was then reported as "nav answer was not JSON" — which is how a
+			// perfectly valid session kept reading as a visitor.
+			Level struct {
+				CurrentLevel int `json:"current_level"`
+			} `json:"level_info"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &w); err != nil {
-		return Account{}, "nav answer was not JSON"
+		return Account{}, "nav answer did not decode: " + err.Error(), false
 	}
 	diag := fmt.Sprintf("code %d, %q, isLogin=%v", w.Code, strings.TrimSpace(w.Message), w.Data.IsLogin)
 	if !w.Data.IsLogin {
-		return Account{}, diag
+		return Account{}, diag, true
 	}
-	return Account{LoggedIn: true, UserID: w.Data.Mid, Name: w.Data.Uname, Level: w.Data.Level}, diag
+	return Account{LoggedIn: true, UserID: w.Data.Mid, Name: w.Data.Uname,
+		Level: w.Data.Level.CurrentLevel}, diag, true
 }
 
 // VerifyLogin asks nav who the session belongs to. Failure is not an error:
 // a visitor session is a normal state.
 func (c *Client) VerifyLogin(ctx context.Context) Account {
-	a, _ := c.verifyOnce(ctx)
+	a, _, _ := c.ReadNav(ctx)
 	return a
 }
 
