@@ -66,3 +66,45 @@ func TestSymlinkStateDirIsRefused(t *testing.T) {
 		t.Fatal("a symlinked state dir must be refused")
 	}
 }
+
+// TestSymlinkedAncestorIsNotBlamed: macOS /var is a symlink to /private/var.
+// Resolving ancestors with Lstat made the error blame /var ("exists and is not
+// a directory") instead of the file that actually blocked creation, so the
+// message pointed at the operating system.
+func TestSymlinkedAncestorIsNotBlamed(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.MkdirAll(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	blocker := filepath.Join(link, "state")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(filepath.Join(blocker, "golder-bilibili"), Options{})
+	if err == nil {
+		t.Fatal("expected an error for a blocked parent")
+	}
+	// Parse the accused component out of "…: <path> exists and is not a
+	// directory". A substring test on the whole message passed even when the
+	// wrong component was blamed, because the accused path is always a prefix
+	// of the requested one.
+	const marker = " exists and is not a directory"
+	idx := strings.Index(err.Error(), marker)
+	if idx < 0 {
+		t.Fatalf("message does not explain the problem: %v", err)
+	}
+	head := err.Error()[:idx]
+	sep := strings.LastIndex(head, ": ")
+	if sep < 0 {
+		t.Fatalf("cannot parse the accused path from %q", err.Error())
+	}
+	accused := strings.TrimSpace(head[sep+2:])
+	if accused != blocker {
+		t.Fatalf("accused %q, want the blocking file %q (symlinked ancestors are fine)", accused, blocker)
+	}
+}

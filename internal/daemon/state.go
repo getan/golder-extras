@@ -112,8 +112,12 @@ func ensurePrivateDir(dir string) error {
 	return nil
 }
 
-// firstNonDir returns the deepest existing path component of dir that is not a
-// directory, or "" when every existing component is one.
+// firstNonDir returns the outermost existing path component of dir that is not
+// a directory, or "" when every existing component is one.
+//
+// Stat, not Lstat: a symlink to a directory is a fine ancestor. macOS's /var is
+// a symlink, and blaming it for a file at .local/state was a false report that
+// pointed at the operating system instead of the offending file.
 func firstNonDir(dir string) string {
 	clean := filepath.Clean(dir)
 	var parts []string
@@ -122,7 +126,7 @@ func firstNonDir(dir string) string {
 	}
 	// Walk from the root down so the report names the outermost blocker.
 	for i := len(parts) - 1; i >= 0; i-- {
-		if info, err := os.Lstat(parts[i]); err == nil && !info.IsDir() {
+		if info, err := os.Stat(parts[i]); err == nil && !info.IsDir() {
 			return parts[i]
 		}
 	}
