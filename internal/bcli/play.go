@@ -13,14 +13,20 @@ import (
 //
 // The picture must be drawn by a process that owns the terminal: the daemon is
 // detached and its stdout is a log file, so an mpv child of it can only lose
-// its frames. vo=tct is used because it is the only inline video that renders
-// here (kitty graphics answers the protocol query but never paints).
+// its frames.
+//
+// Two terminal renderers are available. tct draws one coloured half-block per
+// cell, so the picture is only columns x (rows*2) pixels — a 40-column pane is
+// 40x50, which is the mosaic people see. kitty uses the Kitty graphics protocol
+// and paints real pixels; Ghostty, kitty and WezTerm implement it. Choose by
+// environment, not by guesswork: GOLDER_BILI_VO overrides, then a kitty-capable
+// terminal is detected, otherwise tct.
 //
 // DASH serves video and audio as two URLs; --audio-file binds them on the same
 // load, so no muxing step is needed.
 func mpvArgs(stream bapi.Stream, title string) []string {
 	args := []string{
-		"--vo=tct",
+		"--vo=" + videoOutput(),
 		// term-osd-bar draws a seek bar inside the terminal output. tct has no
 		// window, so without this there is no progress indicator at all: the
 		// terminal only shows frames.
@@ -85,4 +91,33 @@ func describeStream(s bapi.Stream) string {
 		parts = append(parts, "no audio track")
 	}
 	return strings.Join(parts, " ")
+}
+
+// videoOutput picks the inline video renderer for this terminal.
+//
+// Precedence: GOLDER_BILI_VO (so a person can force gpu/kitty/tct), then a
+// terminal known to implement the Kitty graphics protocol, then tct.
+//
+// Ghostty exports GHOSTTY_BIN_DIR/GHOSTTY_RESOURCES_DIR even when another
+// multiplexer owns TERM_PROGRAM, which is exactly the case here (TERM_PROGRAM
+// says TUIOS but the frames go to Ghostty). Terminals that only speak
+// xterm-256color keep tct: kitty graphics would paint nothing there.
+func videoOutput() string {
+	if v := strings.TrimSpace(os.Getenv("GOLDER_BILI_VO")); v != "" {
+		return v
+	}
+	if os.Getenv("GHOSTTY_BIN_DIR") != "" || os.Getenv("GHOSTTY_RESOURCES_DIR") != "" {
+		return "kitty"
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("TERM_PROGRAM"))) {
+	case "ghostty", "kitty", "wezterm":
+		return "kitty"
+	}
+	term := strings.ToLower(os.Getenv("TERM"))
+	for _, name := range []string{"kitty", "ghostty", "wezterm"} {
+		if strings.Contains(term, name) {
+			return "kitty"
+		}
+	}
+	return "tct"
 }

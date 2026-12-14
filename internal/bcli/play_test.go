@@ -11,6 +11,9 @@ import (
 // audio must be bound with the same load. Dropping --audio-file is exactly the
 // "picture but no sound" bug.
 func TestMPVArgsKeepBothStreams(t *testing.T) {
+	// Pin the renderer: which one is chosen depends on the terminal, and this
+	// test is about the two DASH streams, not about video output selection.
+	t.Setenv("GOLDER_BILI_VO", "tct")
 	s := bapi.Stream{
 		VideoURL: "https://cdn/video.m4s",
 		AudioURL: "https://cdn/audio.m4s",
@@ -25,7 +28,7 @@ func TestMPVArgsKeepBothStreams(t *testing.T) {
 		t.Fatalf("video URL must be the last argument: %v", args)
 	}
 	if !strings.Contains(joined, "--vo=tct") {
-		t.Fatalf("tct is the only working inline output: %s", joined)
+		t.Fatalf("the pinned renderer must be passed through: %s", joined)
 	}
 }
 
