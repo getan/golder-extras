@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -312,6 +313,9 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint string, form url.V
 	default:
 		return fmt.Errorf("xueqiu: http %d: %s", resp.StatusCode, snippet(raw))
 	}
+	if b := bytes.TrimSpace(raw); len(b) > 0 && b[0] == '<' {
+		return htmlResponseError(b)
+	}
 	if err := checkEnvelope(raw); err != nil {
 		return err
 	}
@@ -322,6 +326,28 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint string, form url.V
 		return fmt.Errorf("xueqiu: decode: %w", err)
 	}
 	return nil
+}
+
+// htmlResponseError turns an HTML answer (login wall, captcha, risk control)
+// into a message that names the page instead of a raw JSON decode failure.
+func htmlResponseError(raw []byte) error {
+	title := ""
+	s := string(raw)
+	if i := strings.Index(strings.ToLower(s), "<title"); i >= 0 {
+		if j := strings.Index(s[i:], ">"); j >= 0 {
+			rest := s[i+j+1:]
+			if k := strings.Index(strings.ToLower(rest), "</title>"); k >= 0 {
+				title = strings.TrimSpace(html.UnescapeString(rest[:k]))
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(title), "Security Verification") {
+		return fmt.Errorf("xueqiu: 雪球要求安全验证（Security Verification）：请在这台机器的浏览器打开 https://xueqiu.com 完成验证，然后执行 golder-xueqiu login 重新登录（或稍后重试）")
+	}
+	if title != "" {
+		return fmt.Errorf("xueqiu: the endpoint answered an HTML page (%q) instead of JSON; the session may have expired or the request was blocked", title)
+	}
+	return fmt.Errorf("xueqiu: the endpoint answered HTML instead of JSON; the session may have expired or the request was blocked")
 }
 
 // checkEnvelope turns the provider's several error shapes into one error.
