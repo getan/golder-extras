@@ -33,3 +33,15 @@ func TestDaemonMatchesBuildStamp(t *testing.T) {
 		t.Fatal("a replaced executable must not match the old daemon")
 	}
 }
+
+func TestReadPIDIgnoresSurroundingWhitespace(t *testing.T) {
+	dir := t.TempDir()
+	s := State{Dir: dir, PID: filepath.Join(dir, "daemon.pid")}
+	if err := os.WriteFile(s.PID, []byte("1234\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadPID(s)
+	if err != nil || got != 1234 {
+		t.Fatalf("ReadPID = %d, %v; want 1234", got, err)
+	}
+}

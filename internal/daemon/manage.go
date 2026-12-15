@@ -89,7 +89,9 @@ func ReadPID(s State) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return strconv.Atoi(string(b))
+	// A pid file written by hand (echo 123 > daemon.pid) ends with a newline;
+	// Atoi rejected it and the daemon could not be restarted after an upgrade.
+	return strconv.Atoi(strings.TrimSpace(string(b)))
 }
 
 // Stop sends SIGTERM to the daemon pid and waits for the socket to close.
