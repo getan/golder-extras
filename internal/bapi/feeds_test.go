@@ -1,6 +1,58 @@
 package bapi
 
-import "testing"
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+// roundTripFunc lets a test answer one endpoint without binding a listener.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestRecommendMapsFeedItems: the rcmd feed nests owner/stat and uses pic for
+// the cover; the page index must reach the request or "load more" repeats page
+// one forever.
+func TestRecommendMapsFeedItems(t *testing.T) {
+	c := New(t.TempDir())
+	c.mixin = strings.Repeat("0123456789abcdef", 4)
+	c.mixAt = time.Now()
+	c.apiBase = "https://api.fake"
+	c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/x/web-interface/wbi/index/top/feed/rcmd" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		q := r.URL.Query()
+		if q.Get("ps") != "2" || q.Get("fresh_idx") != "3" || q.Get("w_rid") == "" {
+			t.Fatalf("query = %s", r.URL.RawQuery)
+		}
+		body := `{"code":0,"data":{"item":[
+			{"bvid":"BV1xx","cid":7,"title":"A <em>x</em>","pic":"p","duration":61,
+			 "pubdate":1700000000,"owner":{"name":"up"},"stat":{"view":10,"like":2}},
+			{"bvid":"","title":"skip"}]}}`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	got, err := c.Recommend(context.Background(), 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d items, want 1 (empty bvid skipped)", len(got))
+	}
+	v := got[0]
+	if v.ID != "BV1xx" || v.Cid != 7 || v.Title != "A x" || v.Owner != "up" ||
+		v.Duration != 61 || v.Views != 10 || v.Likes != 2 || v.PubDate != 1700000000 {
+		t.Fatalf("item = %+v", v)
+	}
+}
 
 func TestParseClock(t *testing.T) {
 	cases := map[string]int{

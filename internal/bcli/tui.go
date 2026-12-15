@@ -13,15 +13,16 @@ import (
 	"github.com/getan/golder-extras/internal/bapi"
 )
 
-// Two tabs: 热门 is what a viewer opens first, 搜索 is the one thing a list
-// alone cannot do. Playback draws over the terminal via mpv's tct output.
+// Three tabs: 热门 is what a viewer opens first, 推荐 is the endless home feed,
+// 搜索 is the one thing a list alone cannot do.
 const (
 	viewPopular = iota
+	viewRecommend
 	viewSearch
 	viewCount
 )
 
-var viewNames = []string{"热门", "搜索"}
+var viewNames = []string{"热门", "推荐", "搜索"}
 
 // TUI is the full-screen client; every action is one RPC to the daemon.
 type TUI struct {
@@ -40,6 +41,11 @@ type TUI struct {
 	typing bool
 	msg    string
 	err    error
+
+	// recPage is the last recommendation page loaded; morePending guards
+	// against firing several page loads while one is still in flight.
+	recPage     int
+	morePending bool
 }
 
 type statusMsg struct {
@@ -51,6 +57,9 @@ type listMsg struct {
 	view int
 	got  []bapi.Video
 	er   error
+	// append means this page extends the list instead of replacing it.
+	append bool
+	page   int
 }
 
 type actionMsg struct {
@@ -131,6 +140,9 @@ func (m *TUI) load(v int) tea.Cmd {
 		switch v {
 		case viewPopular:
 			err = CallOnce(m.ctx, m.state, "popular", map[string]int{"count": 30}, &got)
+		case viewRecommend:
+			err = CallOnce(m.ctx, m.state, "recommend",
+				map[string]int{"count": 30, "page": 1}, &got)
 		case viewSearch:
 			q := strings.TrimSpace(m.query.Value())
 			if q == "" {
@@ -141,6 +153,32 @@ func (m *TUI) load(v int) tea.Cmd {
 		}
 		return listMsg{view: v, got: got, er: err}
 	}
+}
+
+// loadMore appends the next recommendation page; the home feed is endless, so
+// the list grows when the cursor reaches the last row.
+func (m *TUI) loadMore(v int) tea.Cmd {
+	if v != viewRecommend || m.morePending || !m.loaded[v] {
+		return nil
+	}
+	m.morePending = true
+	page := m.recPage + 1
+	return func() tea.Msg {
+		var got []bapi.Video
+		err := CallOnce(m.ctx, m.state, "recommend",
+			map[string]int{"count": 30, "page": page}, &got)
+		return listMsg{view: v, got: got, er: err, append: true, page: page}
+	}
+}
+
+// refresh reloads the current list in place.
+func (m *TUI) refresh() tea.Cmd {
+	m.msg = "刷新中…"
+	m.loaded[m.view] = false
+	if m.view == viewRecommend {
+		m.recPage = 0
+	}
+	return m.load(m.view)
 }
 
 // play resolves the selected video through the daemon, then hands the picture
@@ -245,10 +283,24 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case listMsg:
 		if msg.er != nil {
 			m.err, m.msg = msg.er, ""
+			m.morePending = false
 			return m, nil
 		}
 		m.err = nil
+		if msg.append {
+			m.morePending = false
+			if msg.view == viewRecommend && msg.page > m.recPage {
+				m.recPage = msg.page
+			}
+			merged := append(m.list(msg.view), msg.got...)
+			m.setItems(msg.view, merged)
+			m.msg = fmt.Sprintf("推荐：已加载 %d 条", len(merged))
+			return m, nil
+		}
 		m.setItems(msg.view, msg.got)
+		if msg.view == viewRecommend {
+			m.recPage = 1
+		}
 		m.cursor, m.offset = 0, 0
 		m.msg = fmt.Sprintf("%s：%d 个结果", viewName(msg.view), len(msg.got))
 		return m, nil
@@ -324,22 +376,30 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.load(viewPopular)
 		}
 	case "2":
+		m.setView(viewRecommend)
+		if !m.loaded[viewRecommend] {
+			return m, m.load(viewRecommend)
+		}
+	case "3":
 		m.setView(viewSearch)
 	case "/":
 		m.setView(viewSearch)
 		m.typing = true
 		return m, m.query.Focus()
 	case "j", "down":
-		m.move(1)
+		return m, m.move(1)
 	case "k", "up":
-		m.move(-1)
+		return m, m.move(-1)
 	case "g":
 		m.cursor, m.offset = 0, 0
 	case "G":
 		m.cursor = m.len() - 1
 		m.clamp()
+		return m, m.loadMore(viewRecommend)
 	case "enter":
 		return m, m.play(m.cursor)
+	case "r":
+		return m, m.refresh()
 	case " ":
 		method := "pause"
 		if pb := m.status.Playback; pb != nil && pb.State == "paused" {
@@ -373,9 +433,9 @@ func (m *TUI) seekBy(sec float64) tea.Cmd {
 func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
-		m.move(-3)
+		return m, m.move(-3)
 	case tea.MouseButtonWheelDown:
-		m.move(3)
+		return m, m.move(3)
 	case tea.MouseButtonLeft:
 		if msg.Action != tea.MouseActionPress {
 			return m, nil
@@ -397,9 +457,13 @@ func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *TUI) move(d int) {
+func (m *TUI) move(d int) tea.Cmd {
 	m.cursor += d
 	m.clamp()
+	if m.view == viewRecommend && m.len() > 0 && m.cursor >= m.len()-1 {
+		return m.loadMore(viewRecommend)
+	}
+	return nil
 }
 
 func (m *TUI) clamp() {
@@ -468,7 +532,7 @@ func (m *TUI) View() string {
 	} else if m.view == viewSearch && strings.TrimSpace(m.query.Value()) != "" {
 		b.WriteString(styleDim.Render("⌕ "+m.query.Value()+"  (/ 修改)") + "\n")
 	} else {
-		b.WriteString(styleDim.Render("⌕ 按 / 搜索 · enter 播放 · space 暂停 · ←/→ 快退快进") + "\n")
+		b.WriteString(styleDim.Render("⌕ / 搜索 · enter 播放 · r 刷新 · space 暂停 · ←/→ 快退快进") + "\n")
 	}
 	rows := m.list(m.view)
 	h := m.listHeight()
@@ -486,7 +550,7 @@ func (m *TUI) View() string {
 			b.WriteString("  " + line + "\n")
 		}
 	}
-	status := "enter 播放 · q 退出并停止"
+	status := "enter 播放 · r 刷新 · q 退出并停止"
 	if m.msg != "" {
 		status = m.msg
 	}

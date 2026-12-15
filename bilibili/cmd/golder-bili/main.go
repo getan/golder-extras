@@ -26,7 +26,7 @@ import (
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
 	"status": true, "stop": true, "connect": true, "print-config": true,
-	"popular": true, "search": true, "play": true,
+	"popular": true, "recommend": true, "search": true, "play": true,
 	"pause": true, "resume": true, "seek": true, "volume": true, "halt": true,
 }
 
@@ -64,7 +64,7 @@ func run(args []string, out, errOut io.Writer) error {
 	version := fs.Bool("version", false, "print the version")
 	noTUI := fs.Bool("no-tui", false, "keep the line interface instead of the full-screen TUI")
 	cookie := fs.String("cookie", "", "for login: paste a browser cookie instead of scanning")
-	limit := fs.Int("limit", 0, "for popular/search: how many rows")
+	limit := fs.Int("limit", 0, "for popular/recommend/search: how many rows")
 	page := fs.String("page", "", "for play: which part (number or title)")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(reorderFlags(rest)); err != nil {
@@ -117,6 +117,13 @@ func run(args []string, out, errOut io.Writer) error {
 	case "popular":
 		var got []bapi.Video
 		if err := bcli.CallOnce(ctx, state, "popular", map[string]int{"count": *limit}, &got); err != nil {
+			return err
+		}
+		printVideos(out, got)
+		return nil
+	case "recommend":
+		var got []bapi.Video
+		if err := bcli.CallOnce(ctx, state, "recommend", map[string]int{"count": *limit, "page": 1}, &got); err != nil {
 			return err
 		}
 		printVideos(out, got)

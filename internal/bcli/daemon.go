@@ -121,6 +121,17 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				}
 			}
 			return svc.api.Popular(ctx, p.Count)
+		case "recommend":
+			var p struct {
+				Count int `json:"count"`
+				Page  int `json:"page"`
+			}
+			if len(req.Params) > 0 {
+				if err := daemon.DecodeParams(req, &p); err != nil {
+					return nil, err
+				}
+			}
+			return svc.api.Recommend(ctx, p.Count, p.Page)
 		case "search":
 			var p struct {
 				Query string `json:"query"`

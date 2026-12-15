@@ -101,6 +101,69 @@ func (c *Client) Popular(ctx context.Context, count int) ([]Video, error) {
 	return out, nil
 }
 
+// Recommend returns one page of the home-page recommendation feed. The rcmd
+// endpoint is a fresh stream rather than a fixed page list: each request with
+// a higher fresh index answers new items, which is what makes an endless list
+// possible.
+func (c *Client) Recommend(ctx context.Context, count, page int) ([]Video, error) {
+	if count <= 0 || count > 50 {
+		count = 20
+	}
+	if page <= 0 {
+		page = 1
+	}
+	mixin, err := c.WBI(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := strconv.Itoa(page)
+	q := Sign(mixin, url.Values{
+		"ps":           {strconv.Itoa(count)},
+		"fresh_type":   {"4"},
+		"feed_version": {"V8"},
+		"fresh_idx":    {p},
+		"fresh_idx_1h": {p},
+		"brush":        {p},
+		"homepage_ver": {"1"},
+		"screen":       {"1920x1080"},
+		"web_location": {"1430650"},
+	})
+	var w struct {
+		Data struct {
+			Item []struct {
+				Bvid  string `json:"bvid"`
+				Cid   int64  `json:"cid"`
+				Title string `json:"title"`
+				Cover string `json:"pic"`
+				Dur   int    `json:"duration"`
+				Pub   int64  `json:"pubdate"`
+				Owner struct {
+					Name string `json:"name"`
+				} `json:"owner"`
+				Stat struct {
+					View int64 `json:"view"`
+					Like int64 `json:"like"`
+				} `json:"stat"`
+			} `json:"item"`
+		} `json:"data"`
+	}
+	if err := c.Do(ctx, http.MethodGet, c.apiBase+"/x/web-interface/wbi/index/top/feed/rcmd?"+q.Encode(), nil, &w); err != nil {
+		return nil, err
+	}
+	out := make([]Video, 0, len(w.Data.Item))
+	for _, it := range w.Data.Item {
+		if it.Bvid == "" {
+			continue
+		}
+		out = append(out, Video{
+			ID: it.Bvid, Cid: it.Cid, Title: CleanText(it.Title),
+			Owner: it.Owner.Name, Cover: it.Cover, Duration: it.Dur,
+			Views: it.Stat.View, Likes: it.Stat.Like, PubDate: it.Pub,
+		})
+	}
+	return out, nil
+}
+
 // Search finds videos by keyword. The signed search endpoint needs
 // search_type=video; without it the API answers -400.
 func (c *Client) Search(ctx context.Context, keyword string, count int) ([]Video, error) {

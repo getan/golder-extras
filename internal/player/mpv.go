@@ -84,7 +84,13 @@ func mpvStartArgs(socket string, opts Options) []string {
 		"--really-quiet",
 	}
 	if opts.Video {
+		// A detached mpv's window is created behind the terminal and stays
+		// there, so pressing Enter looked like nothing happened. Keep the
+		// player above normal windows; GOLDER_BILI_MPV_ONTOP=0 opts out.
 		args = append(args, "--vo=gpu", "--force-window=no")
+		if os.Getenv("GOLDER_BILI_MPV_ONTOP") != "0" {
+			args = append(args, "--ontop=yes")
+		}
 	} else {
 		args = append(args, "--no-video")
 	}
