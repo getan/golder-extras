@@ -262,6 +262,14 @@ func doctor(ctx context.Context, state bcli.State, out io.Writer) error {
 		fmt.Fprintf(out, "mpv=NOT FOUND: %v\n", err)
 	} else {
 		fmt.Fprintf(out, "mpv=%s\n", p)
+		vctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if b, err := exec.CommandContext(vctx, p, "--version").Output(); err != nil {
+			fmt.Fprintf(out, "mpv_version=ERROR: %v\n", err)
+		} else {
+			line, _, _ := strings.Cut(string(b), "\n")
+			fmt.Fprintf(out, "mpv_version=%s\n", strings.TrimSpace(line))
+		}
+		cancel()
 	}
 	for _, k := range []string{"DISPLAY", "WAYLAND_DISPLAY", "TERM_PROGRAM", "TERM"} {
 		fmt.Fprintf(out, "%s=%q\n", k, os.Getenv(k))
@@ -274,6 +282,7 @@ func doctor(ctx context.Context, state bcli.State, out io.Writer) error {
 	}
 	var st bcli.Status
 	if err := bcli.CallOnce(ctx, state, "status", nil, &st); err != nil {
+		printDaemonLog(state, out)
 		return nil
 	}
 	if st.Now != nil {
@@ -286,7 +295,29 @@ func doctor(ctx context.Context, state bcli.State, out io.Writer) error {
 	if st.PlayerError != "" {
 		fmt.Fprintf(out, "last_play_error=%s\n", st.PlayerError)
 	}
+	printDaemonLog(state, out)
 	return nil
+}
+
+// printDaemonLog shows the tail of the daemon log: it is where play failures
+// land when the daemon itself is gone (q stops it on exit).
+func printDaemonLog(state bcli.State, out io.Writer) {
+	b, err := os.ReadFile(state.Log)
+	if err != nil {
+		fmt.Fprintf(out, "daemon_log=unreadable: %v\n", err)
+		return
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) > 20 {
+		lines = lines[len(lines)-20:]
+	}
+	fmt.Fprintln(out, "daemon_log_tail:")
+	for _, l := range lines {
+		if len(l) > 240 {
+			l = l[:240] + "…"
+		}
+		fmt.Fprintf(out, "  %s\n", l)
+	}
 }
 
 // login draws the QR and polls until the phone confirms, then verifies the
