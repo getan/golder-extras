@@ -161,6 +161,7 @@ type Handler func(context.Context, Request) (any, error)
 
 // Serve accepts connections until ctx is cancelled.
 func Serve(ctx context.Context, s State, handler Handler) error {
+	WriteBuildStamp(s)
 	token, err := EnsureToken(s)
 	if err != nil {
 		return err

@@ -109,6 +109,8 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			}
 		}
 		switch req.Method {
+		case "version":
+			return Version, nil
 		case "status":
 			return svc.status(), nil
 		case "popular":
@@ -149,7 +151,13 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			if err := daemon.DecodeParams(req, &p); err != nil {
 				return nil, err
 			}
-			return svc.Play(ctx, p.Bvid, p.Page)
+			res, err := svc.Play(ctx, p.Bvid, p.Page)
+			if err != nil {
+				logf("play %s: %v", p.Bvid, err)
+			} else {
+				logf("play %s: %s", p.Bvid, res.Now.Title)
+			}
+			return res, err
 		case "resolve":
 			// Read-only: same resolution a play does, but the player is left
 			// alone. The MCP info tool uses it to check a bvid first.

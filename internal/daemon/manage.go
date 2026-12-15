@@ -5,10 +5,48 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
+
+// buildStamp identifies the executable image a daemon was started from. An
+// upgrade replaces that file, so the stamp changes and EnsureRunning can
+// recycle a daemon that still runs code from a previous version (the window
+// behaviour lives in the daemon).
+func buildStamp(exe string) string {
+	fi, err := os.Stat(exe)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
+}
+
+// WriteBuildStamp records the running daemon's executable for EnsureRunning.
+// Serve calls it so every provider's daemon participates.
+func WriteBuildStamp(s State) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if stamp := buildStamp(exe); stamp != "" {
+		_ = os.WriteFile(filepath.Join(s.Dir, "daemon.build"), []byte(stamp), 0o600)
+	}
+}
+
+func daemonMatchesBuild(s State, exe string) bool {
+	want := buildStamp(exe)
+	if want == "" {
+		return true
+	}
+	b, err := os.ReadFile(filepath.Join(s.Dir, "daemon.build"))
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(b)) == want
+}
 
 // StartBackground launches `exe daemon` detached from this terminal, writes its
 // pid, and waits until the socket answers.
@@ -81,7 +119,14 @@ func Stop(s State) error {
 func EnsureRunning(ctx context.Context, s State, exe string, extraArgs ...string) (bool, error) {
 	if c, err := DialIfRunning(s); err == nil {
 		_ = c.Close()
-		return false, nil
+		if daemonMatchesBuild(s, exe) {
+			return false, nil
+		}
+		// The daemon outlived an upgrade. Stop it before starting the new
+		// binary, otherwise the UI talks to old playback code.
+		if err := Stop(s); err != nil {
+			return false, fmt.Errorf("restart daemon from the new build: %w", err)
+		}
 	}
 	_, err := StartBackground(s, exe, extraArgs...)
 	return true, err

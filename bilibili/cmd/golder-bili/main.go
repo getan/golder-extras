@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -25,7 +26,7 @@ import (
 
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
-	"status": true, "stop": true, "connect": true, "print-config": true,
+	"status": true, "doctor": true, "stop": true, "connect": true, "print-config": true,
 	"popular": true, "recommend": true, "search": true, "play": true,
 	"pause": true, "resume": true, "seek": true, "volume": true, "halt": true,
 }
@@ -113,7 +114,12 @@ func run(args []string, out, errOut io.Writer) error {
 			fmt.Fprintf(out, "playback: %s %.0fs/%.0fs volume=%d\n",
 				st.Playback.State, st.Playback.Position, st.Playback.Duration, st.Playback.Volume)
 		}
+		if st.PlayerError != "" {
+			fmt.Fprintf(out, "player_error: %s\n", st.PlayerError)
+		}
 		return nil
+	case "doctor":
+		return doctor(ctx, state, out)
 	case "popular":
 		var got []bapi.Video
 		if err := bcli.CallOnce(ctx, state, "popular", map[string]int{"count": *limit}, &got); err != nil {
@@ -241,8 +247,46 @@ state_dir = true
 	case "ui":
 		return bcli.RunInteractive(ctx, state, os.Stdin, out, *noTUI)
 	default:
-		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, popular, search, play, pause, resume, seek, volume, halt, stop, connect, print-config, version or help", command)
+		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, doctor, popular, recommend, search, play, pause, resume, seek, volume, halt, stop, connect, print-config, version or help", command)
 	}
+}
+
+// doctor explains why a play did or did not show a picture: the playback path
+// the UI chose, whether mpv is installed, what the daemon answers, and the
+// last play failure.
+func doctor(ctx context.Context, state bcli.State, out io.Writer) error {
+	fmt.Fprintf(out, "version=%s\n", bcli.Version)
+	fmt.Fprintf(out, "state=%s\n", state.Dir)
+	fmt.Fprintf(out, "mode=%s (GOLDER_BILI_VO=%q)\n", bcli.PlaybackMode(), os.Getenv("GOLDER_BILI_VO"))
+	if p, err := exec.LookPath("mpv"); err != nil {
+		fmt.Fprintf(out, "mpv=NOT FOUND: %v\n", err)
+	} else {
+		fmt.Fprintf(out, "mpv=%s\n", p)
+	}
+	for _, k := range []string{"DISPLAY", "WAYLAND_DISPLAY", "TERM_PROGRAM", "TERM"} {
+		fmt.Fprintf(out, "%s=%q\n", k, os.Getenv(k))
+	}
+	var ver string
+	if err := bcli.CallOnce(ctx, state, "version", nil, &ver); err != nil {
+		fmt.Fprintf(out, "daemon=unreachable: %v\n", err)
+	} else {
+		fmt.Fprintf(out, "daemon_version=%s\n", ver)
+	}
+	var st bcli.Status
+	if err := bcli.CallOnce(ctx, state, "status", nil, &st); err != nil {
+		return nil
+	}
+	if st.Now != nil {
+		fmt.Fprintf(out, "now=%s (%s)\n", st.Now.Title, st.Now.Bvid)
+	}
+	if st.Playback != nil {
+		fmt.Fprintf(out, "playback=%s %.0fs/%.0fs volume=%d\n",
+			st.Playback.State, st.Playback.Position, st.Playback.Duration, st.Playback.Volume)
+	}
+	if st.PlayerError != "" {
+		fmt.Fprintf(out, "last_play_error=%s\n", st.PlayerError)
+	}
+	return nil
 }
 
 // login draws the QR and polls until the phone confirms, then verifies the
@@ -401,6 +445,7 @@ func usage(out io.Writer) {
   golder-bili login         scan a QR code with the Bilibili app
   golder-bili login -cookie paste a browser cookie instead
   golder-bili popular       print 综合热门
+  golder-bili recommend     print the home recommendation feed
   golder-bili search <kw>   search videos
   golder-bili play <bvid>   resolve and play one video
   golder-bili pause|resume  control the background player
@@ -408,13 +453,15 @@ func usage(out io.Writer) {
   golder-bili volume <0-100> set the player volume
   golder-bili halt          stop playback (the daemon stays up)
   golder-bili status        session and playback state
+  golder-bili doctor        diagnose playback (mode, mpv, daemon version)
   golder-bili stop          stop the daemon
   golder-bili connect       register with Golder as mcp:bilibili
   golder-bili print-config  print a [mcp.servers.bilibili] table
 
 Playback runs in the daemon's mpv window (its own gpu output), so the pane
 that launched it stays usable: press Enter on another row to switch videos.
-Set GOLDER_BILI_VO=tct or kitty to watch inside the terminal instead.
+Set GOLDER_BILI_VO=tct or kitty to watch inside the terminal instead; with
+that set, Enter never opens a window (the UI header shows 内嵌 tct/kitty).
 A visitor session plays 480P; logging in raises the ceiling to what the
 account allows.`)
 }

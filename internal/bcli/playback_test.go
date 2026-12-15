@@ -117,6 +117,16 @@ func TestStopPlaybackClosesThePlayer(t *testing.T) {
 	}
 }
 
+// A failed play must leave a message in status; otherwise Enter looks like a
+// silent no-op on a machine without mpv.
+func TestStatusReportsLastPlayError(t *testing.T) {
+	svc := newTestService(t, &fakePlayer{})
+	svc.playErr = "start the background player: mpv not found"
+	if st := svc.status(); st.PlayerError == "" {
+		t.Fatal("status lost the last play error")
+	}
+}
+
 // status must include the daemon player's live state, position and duration.
 func TestStatusIncludesPlayback(t *testing.T) {
 	fp := &fakePlayer{state: player.StatePlaying, pos: 61, dur: 240, vol: 80}

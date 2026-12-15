@@ -24,6 +24,9 @@ type Service struct {
 	player player.Player
 	// openPlayer builds the background player on first use.
 	openPlayer func() (player.Player, error)
+	// playErr is the last play failure, so status (and doctor) can report why
+	// nothing appeared instead of leaving the user with a silent no-op.
+	playErr string
 
 	// now is the last resolved item, so the info panel can describe it without
 	// a second resolution (which expires and costs a WBI signature).
@@ -67,7 +70,9 @@ type Status struct {
 	Now     *NowPlaying `json:"now,omitempty"`
 	// Playback is the daemon-owned player's live state, when it has a track.
 	Playback *PlaybackInfo `json:"playback,omitempty"`
-	Account  bapi.Account  `json:"account"`
+	// PlayerError is the last play failure, if the latest attempt failed.
+	PlayerError string       `json:"player_error,omitempty"`
+	Account     bapi.Account `json:"account"`
 }
 
 // PlaybackInfo is what the background player is doing right now.
@@ -84,6 +89,7 @@ func (s *Service) status() Status {
 	st := Status{
 		LoggedIn: a.LoggedIn, Visitor: !a.LoggedIn, Name: a.Name, Mid: a.UserID,
 		Unknown: s.unknown && !a.LoggedIn, Account: a, Now: s.now,
+		PlayerError: s.playErr,
 	}
 	if s.player != nil {
 		_, state, pos, vol := s.player.Snapshot()
@@ -131,17 +137,21 @@ func (s *Service) Resolve(ctx context.Context, bvid, page string) (NowPlaying, b
 func (s *Service) Play(ctx context.Context, bvid, page string) (Resolution, error) {
 	np, stream, err := s.Resolve(ctx, bvid, page)
 	if err != nil {
+		s.playErr = err.Error()
 		return Resolution{}, err
 	}
 	p, err := s.ensurePlayer()
 	if err != nil {
+		s.playErr = err.Error()
 		return Resolution{}, err
 	}
 	t := player.Track{Name: np.Title, URL: stream.VideoURL, Audio: stream.AudioURL}
 	if err := p.Play(ctx, t); err != nil {
+		s.playErr = err.Error()
 		return Resolution{}, err
 	}
 	s.now = &np
+	s.playErr = ""
 	return Resolution{Now: np, Stream: stream}, nil
 }
 

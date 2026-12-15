@@ -107,6 +107,16 @@ func ForegroundRequested() bool {
 	return false
 }
 
+// PlaybackMode names where Enter sends the picture, so the UI can show the
+// chosen path instead of leaving "no window" unexplained.
+func PlaybackMode() string {
+	switch v := strings.TrimSpace(os.Getenv("GOLDER_BILI_VO")); v {
+	case "tct", "kitty":
+		return "内嵌 " + v
+	}
+	return "独立窗口"
+}
+
 // TitleFor is the window title handed to mpv: short enough for a terminal
 // title bar, and never the raw API title with its tags.
 func TitleFor(np NowPlaying) string {

@@ -513,8 +513,8 @@ func (m *TUI) View() string {
 	if m.status.LoggedIn {
 		who = m.status.Name + " · 1080P"
 	}
-	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("哔哩哔哩"),
-		styleDim.Render(who), styleDim.Render(m.playLine()))
+	fmt.Fprintf(&b, "%s  %s  %s  %s\n", styleTitle.Render("哔哩哔哩"),
+		styleDim.Render(who), styleDim.Render(PlaybackMode()), styleDim.Render(m.playLine()))
 	for i, name := range viewNames {
 		label := fmt.Sprintf("%d %s", i+1, name)
 		for lipgloss.Width(label) < 10 {
