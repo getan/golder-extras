@@ -67,6 +67,10 @@ type playbackMsg struct {
 	exec tea.Cmd
 }
 
+// playStartedMsg means the daemon-owned player accepted a new track. The TUI
+// is not suspended, so Enter on another row just replaces what is playing.
+type playStartedMsg struct{ res Resolution }
+
 type playFailedMsg struct{ er error }
 
 // playDoneMsg returns from mpv: the video ended, or the person quit it.
@@ -149,6 +153,16 @@ func (m *TUI) play(i int) tea.Cmd {
 	}
 	bvid := list[i].ID
 	m.msg = "正在解析…"
+	if !ForegroundRequested() {
+		// Background path: the daemon's mpv window plays, the pane stays live.
+		return func() tea.Msg {
+			var res Resolution
+			if err := CallOnce(m.ctx, m.state, "play", map[string]string{"bvid": bvid}, &res); err != nil {
+				return playFailedMsg{er: err}
+			}
+			return playStartedMsg{res: res}
+		}
+	}
 	return func() tea.Msg {
 		var res Resolution
 		if err := CallOnce(m.ctx, m.state, "resolve",
@@ -251,6 +265,11 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status.Now = &msg.res.Now
 		m.msg = fmt.Sprintf("播放中：%s", TitleFor(msg.res.Now))
 		return m, msg.exec
+	case playStartedMsg:
+		m.status.Now = &msg.res.Now
+		m.err = nil
+		m.msg = fmt.Sprintf("播放中：%s", TitleFor(msg.res.Now))
+		return m, m.refreshStatus()
 	case playFailedMsg:
 		m.err, m.msg = msg.er, ""
 		return m, nil
@@ -322,12 +341,33 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		return m, m.play(m.cursor)
 	case " ":
-		// Playback is an mpv child of this process now, and mpv owns its own
-		// keyboard while it runs: space/seek/volume are handled inside it, not
-		// here. Saying so beats a key that silently does nothing.
-		m.msg = "播放中：空格/←→/音量由 mpv 接管，按 q 或 esc 退出播放"
+		method := "pause"
+		if pb := m.status.Playback; pb != nil && pb.State == "paused" {
+			method = "resume"
+		}
+		return m, m.call(method, nil)
+	case "left", "h":
+		return m, m.seekBy(-5)
+	case "right", "l":
+		return m, m.seekBy(5)
+	case "s":
+		return m, m.call("stop", nil)
 	}
 	return m, nil
+}
+
+// seekBy moves the background player relative to where it is now. Seeking is
+// absolute on the daemon side, so the current position is read first.
+func (m *TUI) seekBy(sec float64) tea.Cmd {
+	cur := 0.0
+	if pb := m.status.Playback; pb != nil {
+		cur = pb.Position
+	}
+	target := cur + sec
+	if target < 0 {
+		target = 0
+	}
+	return m.call("seek", map[string]float64{"seconds": target})
 }
 
 func (m *TUI) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
@@ -461,7 +501,20 @@ func (m *TUI) playLine() string {
 	if m.status.Now == nil {
 		return ""
 	}
-	return fmt.Sprintf("%dp", m.status.Now.Height)
+	line := fmt.Sprintf("%dp", m.status.Now.Height)
+	if pb := m.status.Playback; pb != nil {
+		switch pb.State {
+		case "playing":
+			line += " ▶"
+		case "paused":
+			line += " ⏸"
+		}
+		if pb.Duration > 0 {
+			line += fmt.Sprintf(" %s/%s",
+				bapi.FormatDuration(int(pb.Position)), bapi.FormatDuration(int(pb.Duration)))
+		}
+	}
+	return line
 }
 
 func (m *TUI) rowText(v bapi.Video) string {

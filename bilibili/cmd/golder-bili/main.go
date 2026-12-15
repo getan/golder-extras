@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,6 +27,7 @@ var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
 	"status": true, "stop": true, "connect": true, "print-config": true,
 	"popular": true, "search": true, "play": true,
+	"pause": true, "resume": true, "seek": true, "volume": true, "halt": true,
 }
 
 func main() {
@@ -100,15 +102,16 @@ func run(args []string, out, errOut io.Writer) error {
 		if err := bcli.CallOnce(ctx, state, "status", nil, &st); err != nil {
 			return err
 		}
-		// Playback is a child of the terminal, not of the daemon, so status
-		// reports the session and the last resolution; "is it playing" is a
-		// question only the process that started mpv can answer.
 		fmt.Fprintf(out, "logged_in=%v visitor=%v\n", st.LoggedIn, st.Visitor)
 		if st.Unknown {
 			fmt.Fprintln(out, "identity unknown: nav could not be read; the saved session is still on disk")
 		}
 		if st.Now != nil {
 			fmt.Fprintf(out, "now: %s (%dp) %s\n", st.Now.Title, st.Now.Height, st.Now.Bvid)
+		}
+		if st.Playback != nil {
+			fmt.Fprintf(out, "playback: %s %.0fs/%.0fs volume=%d\n",
+				st.Playback.State, st.Playback.Position, st.Playback.Duration, st.Playback.Volume)
 		}
 		return nil
 	case "popular":
@@ -135,20 +138,66 @@ func run(args []string, out, errOut io.Writer) error {
 		if bvid == "" {
 			return fmt.Errorf("usage: golder-bili play <bvid> [--page N]")
 		}
-		// Resolve through the daemon, paint here: the daemon is detached, so
-		// only this process owns the terminal the frames must land in.
+		if bcli.ForegroundRequested() {
+			// In-terminal renderer (GOLDER_BILI_VO=tct|kitty): the terminal
+			// owns the frames, so this process runs mpv attached to the tty.
+			var res bcli.Resolution
+			if err := bcli.CallOnce(ctx, state, "resolve",
+				map[string]string{"bvid": bvid, "page": *page}, &res); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "playing: %s (%dp)\n", res.Now.Title, res.Now.Height)
+			cmd, err := bcli.PlayCommand(res.Stream, bcli.TitleFor(res.Now))
+			if err != nil {
+				return err
+			}
+			cmd.Stdout, cmd.Stderr = out, errOut
+			return cmd.Run()
+		}
+		// Background player: the daemon's mpv opens its own window, so this
+		// returns at once and the pane stays usable.
 		var res bcli.Resolution
-		if err := bcli.CallOnce(ctx, state, "resolve",
+		if err := bcli.CallOnce(ctx, state, "play",
 			map[string]string{"bvid": bvid, "page": *page}, &res); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "playing: %s (%dp)\n", res.Now.Title, res.Now.Height)
-		cmd, err := bcli.PlayCommand(res.Stream, bcli.TitleFor(res.Now))
-		if err != nil {
+		return nil
+	case "pause", "resume", "halt":
+		method := command
+		if command == "halt" {
+			method = "stop"
+		}
+		var st bcli.Status
+		if err := bcli.CallOnce(ctx, state, method, nil, &st); err != nil {
 			return err
 		}
-		cmd.Stdout, cmd.Stderr = out, errOut
-		return cmd.Run()
+		fmt.Fprintln(out, method)
+		return nil
+	case "seek":
+		arg := strings.TrimSpace(fs.Arg(0))
+		sec, err := strconv.ParseFloat(arg, 64)
+		if err != nil {
+			return fmt.Errorf("usage: golder-bili seek <seconds>")
+		}
+		var st bcli.Status
+		if err := bcli.CallOnce(ctx, state, "seek", map[string]float64{"seconds": sec}, &st); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "seek: %.0fs\n", sec)
+		return nil
+	case "volume":
+		arg := strings.TrimSpace(fs.Arg(0))
+		pct, err := strconv.Atoi(arg)
+		if err != nil {
+			return fmt.Errorf("usage: golder-bili volume <0-100>")
+		}
+		var st bcli.Status
+		if err := bcli.CallOnce(ctx, state, "volume", map[string]int{"percent": pct}, &st); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "volume: %d%%\n", pct)
+		return nil
 	case "stop":
 		return daemon.Stop(state)
 	case "connect":
@@ -185,7 +234,7 @@ state_dir = true
 	case "ui":
 		return bcli.RunInteractive(ctx, state, os.Stdin, out, *noTUI)
 	default:
-		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, popular, search, play, stop, connect, print-config, version or help", command)
+		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, popular, search, play, pause, resume, seek, volume, halt, stop, connect, print-config, version or help", command)
 	}
 }
 
@@ -347,12 +396,18 @@ func usage(out io.Writer) {
   golder-bili popular       print 综合热门
   golder-bili search <kw>   search videos
   golder-bili play <bvid>   resolve and play one video
+  golder-bili pause|resume  control the background player
+  golder-bili seek <sec>    move to a position in the video
+  golder-bili volume <0-100> set the player volume
+  golder-bili halt          stop playback (the daemon stays up)
   golder-bili status        session and playback state
   golder-bili stop          stop the daemon
   golder-bili connect       register with Golder as mcp:bilibili
   golder-bili print-config  print a [mcp.servers.bilibili] table
 
-Playback runs through mpv's tct output, the only inline video that renders in
-TUIOS. A visitor session plays 480P; logging in raises the ceiling to what the
+Playback runs in the daemon's mpv window (its own gpu output), so the pane
+that launched it stays usable: press Enter on another row to switch videos.
+Set GOLDER_BILI_VO=tct or kitty to watch inside the terminal instead.
+A visitor session plays 480P; logging in raises the ceiling to what the
 account allows.`)
 }

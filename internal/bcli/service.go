@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/getan/golder-extras/internal/bapi"
+	"github.com/getan/golder-extras/internal/player"
 )
 
 // Service is what the daemon exposes: the API client and the last resolution.
@@ -17,6 +18,10 @@ import (
 // daemon only resolves signed URLs, which is the part that needs the session.
 type Service struct {
 	api *bapi.Client
+	// player is the daemon-owned mpv (video window via IPC). It is nil when
+	// mpv is unavailable; callers then have no background playback but can
+	// still resolve streams for the foreground terminal path.
+	player player.Player
 
 	// now is the last resolved item, so the info panel can describe it without
 	// a second resolution (which expires and costs a WBI signature).
@@ -53,21 +58,40 @@ type Status struct {
 	// Unknown means nav could not be read, so the session is neither confirmed
 	// signed in nor confirmed a visitor. Reporting it as a visitor hid real
 	// failures behind a normal-looking state.
-	Unknown bool         `json:"unknown,omitempty"`
-	Name    string       `json:"name,omitempty"`
-	Mid     int64        `json:"mid,omitempty"`
-	Volume  int          `json:"volume"`
-	Now     *NowPlaying  `json:"now,omitempty"`
-	Account bapi.Account `json:"account"`
+	Unknown bool        `json:"unknown,omitempty"`
+	Name    string      `json:"name,omitempty"`
+	Mid     int64       `json:"mid,omitempty"`
+	Volume  int         `json:"volume"`
+	Now     *NowPlaying `json:"now,omitempty"`
+	// Playback is the daemon-owned player's live state, when it has a track.
+	Playback *PlaybackInfo `json:"playback,omitempty"`
+	Account  bapi.Account  `json:"account"`
+}
+
+// PlaybackInfo is what the background player is doing right now.
+type PlaybackInfo struct {
+	State    string  `json:"state"`
+	Position float64 `json:"position"`
+	Duration float64 `json:"duration,omitempty"`
+	Volume   int     `json:"volume"`
 }
 
 // status is local: no network, so a broken connection never reads as signed out.
 func (s *Service) status() Status {
 	a := s.api.Account()
-	return Status{
+	st := Status{
 		LoggedIn: a.LoggedIn, Visitor: !a.LoggedIn, Name: a.Name, Mid: a.UserID,
 		Unknown: s.unknown && !a.LoggedIn, Account: a, Now: s.now,
 	}
+	if s.player != nil {
+		_, state, pos, vol := s.player.Snapshot()
+		pb := &PlaybackInfo{State: string(state), Position: pos, Volume: vol}
+		if d, ok := s.player.(interface{ Duration() float64 }); ok {
+			pb.Duration = d.Duration()
+		}
+		st.Playback = pb
+	}
+	return st
 }
 
 // Resolve picks the part to play and resolves its DASH pair. It is the one
@@ -99,16 +123,63 @@ func (s *Service) Resolve(ctx context.Context, bvid, page string) (NowPlaying, b
 	return np, stream, nil
 }
 
-// Play is the daemon-side "play" call. It can only remember what was asked
-// for; the picture is started by the terminal side, which is why this returns
-// the resolved stream along with the status.
+// Play resolves the bvid and starts it in the daemon-owned player (its own
+// gpu window). The terminal keeps running: Enter on another row simply calls
+// Play again and replaces the playing entry.
 func (s *Service) Play(ctx context.Context, bvid, page string) (Resolution, error) {
 	np, stream, err := s.Resolve(ctx, bvid, page)
 	if err != nil {
 		return Resolution{}, err
 	}
+	if s.player == nil {
+		return Resolution{}, fmt.Errorf("background playback needs mpv (install it, or set GOLDER_BILI_VO=tct|kitty to watch in the terminal)")
+	}
+	t := player.Track{Name: np.Title, URL: stream.VideoURL, Audio: stream.AudioURL}
+	if err := s.player.Play(ctx, t); err != nil {
+		return Resolution{}, err
+	}
 	s.now = &np
 	return Resolution{Now: np, Stream: stream}, nil
+}
+
+// Pause pauses background playback.
+func (s *Service) Pause(ctx context.Context) (Status, error) {
+	if s.player == nil {
+		return s.status(), fmt.Errorf("no background player")
+	}
+	return s.status(), s.player.Pause(ctx)
+}
+
+// Resume resumes background playback.
+func (s *Service) Resume(ctx context.Context) (Status, error) {
+	if s.player == nil {
+		return s.status(), fmt.Errorf("no background player")
+	}
+	return s.status(), s.player.Resume(ctx)
+}
+
+// StopPlayback stops background playback (the daemon stays up).
+func (s *Service) StopPlayback(ctx context.Context) (Status, error) {
+	if s.player == nil {
+		return s.status(), fmt.Errorf("no background player")
+	}
+	return s.status(), s.player.Stop(ctx)
+}
+
+// Seek moves the background player to an absolute position in seconds.
+func (s *Service) Seek(ctx context.Context, seconds float64) (Status, error) {
+	if s.player == nil {
+		return s.status(), fmt.Errorf("no background player")
+	}
+	return s.status(), s.player.Seek(ctx, seconds)
+}
+
+// SetVolume sets the background player's volume in percent.
+func (s *Service) SetVolume(ctx context.Context, percent int) (Status, error) {
+	if s.player == nil {
+		return s.status(), fmt.Errorf("no background player")
+	}
+	return s.status(), s.player.SetVolume(ctx, percent)
 }
 
 // SetCookie installs a pasted session and verifies it before saving.

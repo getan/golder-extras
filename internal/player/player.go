@@ -36,6 +36,22 @@ type Track struct {
 	Name   string `json:"name"`
 	Artist string `json:"artist,omitempty"`
 	URL    string `json:"url"`
+	// Audio is a second stream for sources that deliver video and audio
+	// separately (Bilibili DASH). Empty means the URL carries both.
+	Audio string `json:"audio,omitempty"`
+}
+
+// Options configures how the backend is started. The zero value is the
+// audio-only behaviour music callers use.
+type Options struct {
+	// Video gives the player its own window (mpv gpu output) instead of
+	// starting with --no-video. The picture never touches the terminal, so
+	// the pane that launched it stays usable while it plays.
+	Video bool
+	// Title is the window title, when Video is set.
+	Title string
+	// ExtraArgs are appended to the mpv command line.
+	ExtraArgs []string
 }
 
 // Caps reports what a backend can do, so the UI can disable what it cannot and
@@ -77,12 +93,21 @@ const EventEnded = "ended"
 // New picks a backend. It never fails for "no player": that is a state the
 // caller reports, not an error a startup path should crash on.
 func New(ctx context.Context, socketHint string) (Player, error) {
+	return NewWith(ctx, socketHint, Options{})
+}
+
+// NewWith picks a backend with explicit options.
+func NewWith(ctx context.Context, socketHint string, opts Options) (Player, error) {
 	if path, err := exec.LookPath("mpv"); err == nil {
-		p, err := newMPV(ctx, path, socketHint)
+		p, err := newMPV(ctx, path, socketHint, opts)
 		if err == nil {
 			return p, nil
 		}
 		// mpv exists but its IPC did not come up: fall back rather than fail.
+	}
+	if opts.Video {
+		// The platform fallback (afplay) has no picture.
+		return nil, fmt.Errorf("video playback needs mpv")
 	}
 	if path, err := exec.LookPath("afplay"); err == nil {
 		return newPlatform(path), nil
@@ -97,6 +122,7 @@ type shared struct {
 	state  State
 	volume int
 	pos    float64
+	dur    float64
 	events chan Event
 }
 
@@ -132,6 +158,19 @@ func (s *shared) setPosition(sec float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pos = sec
+}
+
+func (s *shared) setDuration(sec float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dur = sec
+}
+
+// Duration reports the current track's length in seconds, 0 when unknown.
+func (s *shared) Duration() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dur
 }
 
 // Snapshot satisfies Player for both backends. It is exported because the

@@ -3,11 +3,13 @@ package bcli
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/getan/golder-extras/internal/bapi"
 	"github.com/getan/golder-extras/internal/daemon"
+	"github.com/getan/golder-extras/internal/player"
 )
 
 // waitForIdentity asks nav up to three times. The third result is false when no
@@ -55,7 +57,18 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	// logging "visitor" on any failure froze a signed-in session into a guest
 	// state for the life of the daemon, which is exactly how `up` kept showing
 	// a visitor after a successful login.
-	svc := &Service{api: client}
+	// The daemon owns one background mpv (its own gpu window, controlled over
+	// IPC). That is what keeps the launching pane usable while a video plays:
+	// Enter on another row just replaces the entry in this player.
+	var pl player.Player
+	if p, err := player.NewWith(ctx, filepath.Join(d.State.Dir, "player.sock"), player.Options{Video: true}); err != nil {
+		logf("player: %v", err)
+	} else {
+		pl = p
+		defer pl.Close()
+		logf("player backend: %s", player.Which(p))
+	}
+	svc := &Service{api: client, player: pl}
 	if a, diag, known := waitForIdentity(ctx, client); a.LoggedIn {
 		client.SetAccount(a)
 		logf("session: signed in as %s", a.Name)
@@ -138,10 +151,28 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				return nil, err
 			}
 			return map[string]any{"now": np, "stream": stream}, nil
-		case "pause", "resume", "stop", "seek", "volume":
-			// Playback is a terminal-side child of the UI, not a daemon
-			// concern: there is no process here to pause or seek.
-			return nil, fmt.Errorf("playback runs in the terminal (golder-bili ui or play), not in the daemon")
+		case "pause":
+			return svc.Pause(ctx)
+		case "resume":
+			return svc.Resume(ctx)
+		case "stop":
+			return svc.StopPlayback(ctx)
+		case "seek":
+			var p struct {
+				Seconds float64 `json:"seconds"`
+			}
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			return svc.Seek(ctx, p.Seconds)
+		case "volume":
+			var p struct {
+				Percent int `json:"percent"`
+			}
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			return svc.SetVolume(ctx, p.Percent)
 		case "set_cookie":
 			var p struct {
 				Cookie string `json:"cookie"`

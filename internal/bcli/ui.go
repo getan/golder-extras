@@ -97,12 +97,12 @@ func RunLineUI(ctx context.Context, state State, in io.Reader, out io.Writer) er
 				fmt.Fprintln(out, "usage: /play <bvid>")
 				continue
 			}
-			var s2 Status
-			if err := CallOnce(ctx, state, "play", map[string]string{"bvid": bvid}, &s2); err != nil {
+			var res Resolution
+			if err := CallOnce(ctx, state, "play", map[string]string{"bvid": bvid}, &res); err != nil {
 				fmt.Fprintln(out, "error:", err)
 				continue
 			}
-			fmt.Fprintf(out, "playing: %s\n", s2.Now.Title)
+			fmt.Fprintf(out, "playing: %s (%dp)\n", res.Now.Title, res.Now.Height)
 		default:
 			fmt.Fprintln(out, "unknown command; use /hot, /search, /play, /status or /quit")
 		}

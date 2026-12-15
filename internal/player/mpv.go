@@ -35,14 +35,13 @@ type mpvBackend struct {
 	closed  bool
 }
 
-func newMPV(ctx context.Context, path, socketHint string) (*mpvBackend, error) {
+func newMPV(ctx context.Context, path, socketHint string, opts Options) (*mpvBackend, error) {
 	socket := socketHint
 	if socket == "" {
 		socket = filepath.Join(os.TempDir(), fmt.Sprintf("golder-netease-%d.sock", os.Getpid()))
 	}
 	_ = os.Remove(socket)
-	cmd := exec.Command(path, "--idle=yes", "--no-video",
-		"--input-ipc-server="+socket, "--really-quiet")
+	cmd := exec.Command(path, mpvStartArgs(socket, opts)...)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start mpv: %w", err)
 	}
@@ -71,7 +70,29 @@ func newMPV(ctx context.Context, path, socketHint string) (*mpvBackend, error) {
 	// Track position for the lyric panel. observe_property is a one-time
 	// subscription; mpv then pushes time-pos as it changes.
 	go func() { _ = p.command(context.Background(), "observe_property", 1, "time-pos") }()
+	go func() { _ = p.command(context.Background(), "observe_property", 2, "duration") }()
 	return p, nil
+}
+
+// mpvStartArgs builds the command line. Video mode opens mpv's own window
+// (gpu) instead of disabling video, so the frames never pass through the
+// terminal; other callers keep --no-video.
+func mpvStartArgs(socket string, opts Options) []string {
+	args := []string{
+		"--idle=yes",
+		"--input-ipc-server=" + socket,
+		"--really-quiet",
+	}
+	if opts.Video {
+		args = append(args, "--vo=gpu", "--force-window=no")
+	} else {
+		args = append(args, "--no-video")
+	}
+	if opts.Title != "" {
+		args = append(args, "--title="+opts.Title)
+	}
+	args = append(args, opts.ExtraArgs...)
+	return args
 }
 
 func (p *mpvBackend) backendName() string { return "mpv" }
@@ -174,6 +195,10 @@ func (p *mpvBackend) readLoop() {
 				if pos, ok := msg.Data.(float64); ok {
 					p.setPosition(pos)
 				}
+			case "duration":
+				if d, ok := msg.Data.(float64); ok {
+					p.setDuration(d)
+				}
 			case "pause":
 				if paused, ok := msg.Data.(bool); ok {
 					if paused {
@@ -193,6 +218,25 @@ func (p *mpvBackend) Play(ctx context.Context, t Track) error {
 	}
 	if err := p.command(ctx, "loadfile", t.URL, "replace"); err != nil {
 		return err
+	}
+	if t.Audio != "" {
+		// DASH delivers audio as a separate stream; audio-add attaches it to
+		// the current entry. mpv may still be opening the video, so retry
+		// briefly instead of failing on the first attempt.
+		var err error
+		for i := 0; i < 10; i++ {
+			if err = p.command(ctx, "audio-add", t.Audio); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("attach audio: %w", err)
+		}
 	}
 	p.setPosition(0)
 	p.set(t, StatePlaying)

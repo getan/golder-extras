@@ -95,6 +95,18 @@ func PlayCommand(stream bapi.Stream, title string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+// ForegroundRequested reports whether the person asked for an in-terminal
+// renderer (tct or kitty). With no override, playback runs in the daemon-owned
+// mpv window, so the pane that launched it stays usable and pressing Enter on
+// another row simply switches the video.
+func ForegroundRequested() bool {
+	switch strings.TrimSpace(os.Getenv("GOLDER_BILI_VO")) {
+	case "tct", "kitty":
+		return true
+	}
+	return false
+}
+
 // TitleFor is the window title handed to mpv: short enough for a terminal
 // title bar, and never the raw API title with its tags.
 func TitleFor(np NowPlaying) string {
