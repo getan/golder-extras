@@ -46,16 +46,17 @@ func mpvArgs(stream bapi.Stream, title string) []string {
 		"--input-vo-keyboard=yes",
 	}
 	if vo == "kitty" {
-		// Cap the stream the VO has to encode. Measured over ten seconds of a
-		// 30fps clip: uncapped 12.2MB / 3023 graphics commands, fps=10 alone
-		// 6.9MB, 160x90 alone 5.0MB, both 1.8MB / 467 — 15% of the original.
-		// 160x90 is still denser than the character grid (40x50 in a small
-		// pane), so the picture stays sharp while the pty stays quiet enough
-		// for the multiplexer to keep dispatching keys.
+		// Size is in PIXELS: mpv draws the image at the requested pixel size.
+		// 160x90 (the first attempt) was a thumbnail on a large pane; the old
+		// terminal-size default (0) can be huge and flood the pty. Everything
+		// is tunable because the right trade-off depends on the machine.
+		// Measured at fps=10 over ten seconds: 160x90 1.8MB, 320x180 6.9MB,
+		// uncapped 12.2MB (which starved key input). 320x180 at fps=5 keeps
+		// roughly double the previous traffic for four times the area.
 		args = append(args,
-			"--vf=fps=10",
-			"--vo-kitty-width=160",
-			"--vo-kitty-height=90",
+			"--vf=fps="+envOr("GOLDER_BILI_KITTY_FPS", "5"),
+			"--vo-kitty-width="+envOr("GOLDER_BILI_KITTY_WIDTH", "320"),
+			"--vo-kitty-height="+envOr("GOLDER_BILI_KITTY_HEIGHT", "180"),
 			// Stay on the primary screen: a pane switching to the alternate
 			// screen is passed through to the outer terminal, hiding TUIOS's UI.
 			"--vo-kitty-alt-screen=no",
@@ -114,6 +115,14 @@ func describeStream(s bapi.Stream) string {
 		parts = append(parts, "no audio track")
 	}
 	return strings.Join(parts, " ")
+}
+
+// envOr returns the environment value or def when unset/blank.
+func envOr(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
 }
 
 // videoOutput picks the inline video renderer for this terminal.

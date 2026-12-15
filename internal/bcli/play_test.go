@@ -67,16 +67,18 @@ func TestTitleFor(t *testing.T) {
 	}
 }
 
-// TestMPVArgsKittyCapsTraffic: uncapped direct transmission writes ~12MB per
-// ten seconds, which starves the multiplexer's input loop and leaves the whole
-// UI deaf. The frame-rate and size caps cut that to ~15% while staying denser
-// than the character grid.
+// TestMPVArgsKittyCapsTraffic: the picture must be larger than the old 160x90
+// thumbnail yet bounded, because uncapped direct transmission writes ~12MB per
+// ten seconds and starves the multiplexer's input loop. Defaults: 320x180 @5fps.
 func TestMPVArgsKittyCapsTraffic(t *testing.T) {
 	t.Setenv("GOLDER_BILI_VO", "kitty")
 	t.Setenv("GOLDER_BILI_KITTY_SHM", "")
+	t.Setenv("GOLDER_BILI_KITTY_FPS", "")
+	t.Setenv("GOLDER_BILI_KITTY_WIDTH", "")
+	t.Setenv("GOLDER_BILI_KITTY_HEIGHT", "")
 	joined := strings.Join(mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, ""), " ")
 	for _, want := range []string{
-		"--vo=kitty", "--vf=fps=10", "--vo-kitty-width=160", "--vo-kitty-height=90",
+		"--vo=kitty", "--vf=fps=5", "--vo-kitty-width=320", "--vo-kitty-height=180",
 		"--vo-kitty-alt-screen=no",
 	} {
 		if !strings.Contains(joined, want) {
@@ -85,6 +87,23 @@ func TestMPVArgsKittyCapsTraffic(t *testing.T) {
 	}
 	if strings.Contains(joined, "--vo-kitty-use-shm=yes") {
 		t.Errorf("shared memory must stay opt-in: %s", joined)
+	}
+}
+
+// TestMPVArgsKittySizeOverrides: the right trade-off depends on the machine,
+// so the size and frame rate are environment-tunable.
+func TestMPVArgsKittySizeOverrides(t *testing.T) {
+	t.Setenv("GOLDER_BILI_VO", "kitty")
+	t.Setenv("GOLDER_BILI_KITTY_FPS", "8")
+	t.Setenv("GOLDER_BILI_KITTY_WIDTH", "480")
+	t.Setenv("GOLDER_BILI_KITTY_HEIGHT", "270")
+	joined := strings.Join(mpvArgs(bapi.Stream{VideoURL: "https://cdn/v.m4s"}, ""), " ")
+	for _, want := range []string{
+		"--vf=fps=8", "--vo-kitty-width=480", "--vo-kitty-height=270",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("override %s missing: %s", want, joined)
+		}
 	}
 }
 
