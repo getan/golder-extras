@@ -18,10 +18,12 @@ import (
 // daemon only resolves signed URLs, which is the part that needs the session.
 type Service struct {
 	api *bapi.Client
-	// player is the daemon-owned mpv (video window via IPC). It is nil when
-	// mpv is unavailable; callers then have no background playback but can
-	// still resolve streams for the foreground terminal path.
+	// player is the daemon-owned mpv (video window via IPC). It starts lazily
+	// on the first play so an idle daemon runs no mpv process at all, and it
+	// is closed again on halt.
 	player player.Player
+	// openPlayer builds the background player on first use.
+	openPlayer func() (player.Player, error)
 
 	// now is the last resolved item, so the info panel can describe it without
 	// a second resolution (which expires and costs a WBI signature).
@@ -131,15 +133,33 @@ func (s *Service) Play(ctx context.Context, bvid, page string) (Resolution, erro
 	if err != nil {
 		return Resolution{}, err
 	}
-	if s.player == nil {
-		return Resolution{}, fmt.Errorf("background playback needs mpv (install it, or set GOLDER_BILI_VO=tct|kitty to watch in the terminal)")
+	p, err := s.ensurePlayer()
+	if err != nil {
+		return Resolution{}, err
 	}
 	t := player.Track{Name: np.Title, URL: stream.VideoURL, Audio: stream.AudioURL}
-	if err := s.player.Play(ctx, t); err != nil {
+	if err := p.Play(ctx, t); err != nil {
 		return Resolution{}, err
 	}
 	s.now = &np
 	return Resolution{Now: np, Stream: stream}, nil
+}
+
+// ensurePlayer starts the background player on first use. An idle daemon (and
+// one that has halted playback) therefore has no mpv process running.
+func (s *Service) ensurePlayer() (player.Player, error) {
+	if s.player != nil {
+		return s.player, nil
+	}
+	if s.openPlayer == nil {
+		return nil, fmt.Errorf("background playback needs mpv (install it, or set GOLDER_BILI_VO=tct|kitty to watch in the terminal)")
+	}
+	p, err := s.openPlayer()
+	if err != nil {
+		return nil, fmt.Errorf("start the background player: %w", err)
+	}
+	s.player = p
+	return p, nil
 }
 
 // Pause pauses background playback.
@@ -158,12 +178,31 @@ func (s *Service) Resume(ctx context.Context) (Status, error) {
 	return s.status(), s.player.Resume(ctx)
 }
 
-// StopPlayback stops background playback (the daemon stays up).
+// StopPlayback stops background playback and closes the player, so no mpv
+// process is left running. The daemon stays up; the next Play starts a fresh
+// player. It is idempotent.
 func (s *Service) StopPlayback(ctx context.Context) (Status, error) {
 	if s.player == nil {
-		return s.status(), fmt.Errorf("no background player")
+		return s.status(), nil
 	}
-	return s.status(), s.player.Stop(ctx)
+	stopErr := s.player.Stop(ctx)
+	closeErr := s.player.Close()
+	s.player = nil
+	if stopErr != nil {
+		return s.status(), stopErr
+	}
+	return s.status(), closeErr
+}
+
+// Close stops the background player and waits for its mpv to exit; called
+// when the daemon itself shuts down.
+func (s *Service) Close() error {
+	if s.player == nil {
+		return nil
+	}
+	err := s.player.Close()
+	s.player = nil
+	return err
 }
 
 // Seek moves the background player to an absolute position in seconds.

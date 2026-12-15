@@ -58,17 +58,20 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	// state for the life of the daemon, which is exactly how `up` kept showing
 	// a visitor after a successful login.
 	// The daemon owns one background mpv (its own gpu window, controlled over
-	// IPC). That is what keeps the launching pane usable while a video plays:
-	// Enter on another row just replaces the entry in this player.
-	var pl player.Player
-	if p, err := player.NewWith(ctx, filepath.Join(d.State.Dir, "player.sock"), player.Options{Video: true}); err != nil {
-		logf("player: %v", err)
-	} else {
-		pl = p
-		defer pl.Close()
+	// IPC), started lazily on the first play: an idle daemon runs no mpv.
+	// That is what keeps the launching pane usable while a video plays: Enter
+	// on another row just replaces the entry in this player.
+	svc := &Service{api: client}
+	svc.openPlayer = func() (player.Player, error) {
+		p, err := player.NewWith(ctx, filepath.Join(d.State.Dir, "player.sock"), player.Options{Video: true})
+		if err != nil {
+			logf("player: %v", err)
+			return nil, err
+		}
 		logf("player backend: %s", player.Which(p))
+		return p, nil
 	}
-	svc := &Service{api: client, player: pl}
+	defer svc.Close()
 	if a, diag, known := waitForIdentity(ctx, client); a.LoggedIn {
 		client.SetAccount(a)
 		logf("session: signed in as %s", a.Name)

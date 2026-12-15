@@ -11,12 +11,13 @@ import (
 // fakePlayer records the calls the daemon makes into the background mpv, so
 // the service wiring can be checked without launching mpv.
 type fakePlayer struct {
-	track player.Track
-	state player.State
-	pos   float64
-	dur   float64
-	vol   int
-	calls []string
+	track  player.Track
+	state  player.State
+	pos    float64
+	dur    float64
+	vol    int
+	calls  []string
+	closed bool
 }
 
 func (f *fakePlayer) Play(_ context.Context, t player.Track) error {
@@ -52,13 +53,68 @@ func (f *fakePlayer) SetVolume(_ context.Context, percent int) error {
 func (f *fakePlayer) Snapshot() (player.Track, player.State, float64, int) {
 	return f.track, f.state, f.pos, f.vol
 }
-func (f *fakePlayer) Caps() player.Caps           { return player.Caps{Pause: true, Seek: true} }
-func (f *fakePlayer) Close() error                { return nil }
+func (f *fakePlayer) Caps() player.Caps { return player.Caps{Pause: true, Seek: true} }
+func (f *fakePlayer) Close() error {
+	f.calls = append(f.calls, "close")
+	f.closed = true
+	return nil
+}
 func (f *fakePlayer) Events() <-chan player.Event { return nil }
 func (f *fakePlayer) Duration() float64           { return f.dur }
 
 func newTestService(t *testing.T, p player.Player) *Service {
 	return &Service{api: bapi.New(t.TempDir()), player: p}
+}
+
+// A freshly started daemon must not run mpv: the player is created on first
+// use and reused after that.
+func TestEnsurePlayerStartsLazily(t *testing.T) {
+	fp := &fakePlayer{}
+	opened := 0
+	svc := &Service{api: bapi.New(t.TempDir()), openPlayer: func() (player.Player, error) {
+		opened++
+		return fp, nil
+	}}
+	if svc.player != nil {
+		t.Fatal("player must not exist before the first play")
+	}
+	if _, err := svc.Pause(context.Background()); err == nil {
+		t.Fatal("pause without a player must error, not start mpv")
+	}
+	if opened != 0 {
+		t.Fatalf("openPlayer called %d times before any play", opened)
+	}
+	p, err := svc.ensurePlayer()
+	if err != nil || p != fp || opened != 1 {
+		t.Fatalf("ensurePlayer: p=%v err=%v opened=%d", p, err, opened)
+	}
+	if _, err := svc.ensurePlayer(); err != nil || opened != 1 {
+		t.Fatalf("second ensurePlayer must reuse the player: opened=%d err=%v", opened, err)
+	}
+}
+
+// halt must close the player so no mpv process stays in the background, and
+// repeating it must be harmless.
+func TestStopPlaybackClosesThePlayer(t *testing.T) {
+	ctx := context.Background()
+	fp := &fakePlayer{state: player.StatePlaying}
+	svc := newTestService(t, fp)
+	st, err := svc.StopPlayback(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fp.closed {
+		t.Fatal("halt must close the player (otherwise mpv stays in the background)")
+	}
+	if svc.player != nil {
+		t.Fatal("player must be nil after halt")
+	}
+	if st.Playback != nil {
+		t.Fatalf("status must not report playback after halt: %+v", st.Playback)
+	}
+	if _, err := svc.StopPlayback(ctx); err != nil {
+		t.Fatalf("second halt must be harmless: %v", err)
+	}
 }
 
 // status must include the daemon player's live state, position and duration.
