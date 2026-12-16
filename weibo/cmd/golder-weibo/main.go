@@ -262,10 +262,25 @@ func saveSession(ctx context.Context, state wbcli.State, cookie string, out io.W
 		fmt.Fprintf(out, "signed in (%s)\n", st.Name)
 		return nil
 	}
-	fmt.Fprintln(out, "已收到会话 cookie，但 weibo.com 仍未认可它（仍未登录）。")
+	fmt.Fprintf(out, "已收到会话 cookie（字段：%s），但 weibo.com 仍未认可它（仍未登录）。\n", cookieNames(cookie))
 	fmt.Fprintln(out, "推荐/热搜作为访客仍可使用；个人会话请改用浏览器 cookie：")
 	fmt.Fprintln(out, "  golder-weibo login --cookie '从浏览器复制的完整 Cookie 请求头'")
 	return fmt.Errorf("weibo: 会话 cookie 未被 weibo.com 认可，未建立个人会话")
+}
+
+// cookieNames lists the field names of a cookie string without printing the
+// values, so a failed login report says which cookies actually arrived.
+func cookieNames(raw string) string {
+	seen := map[string]bool{}
+	var names []string
+	for _, part := range strings.Split(raw, ";") {
+		name, _, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && name != "" && !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 func heat(n int64) string {

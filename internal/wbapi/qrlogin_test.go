@@ -13,20 +13,37 @@ import (
 // keeps the test usable inside a sandbox. http.Client still applies the cookie
 // jar around the transport, so Set-Cookie behaves exactly as in production.
 type fakeTransport struct {
-	checkBody string
-	followed  bool
+	checkBody   string
+	followed    bool
+	signinSeen  bool
+	imageCSRF   string
+	altFollowed bool
+	altValue    string
 }
 
 func (f *fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	header := make(http.Header)
 	body := ""
 	switch {
+	case req.URL.Path == "/sso/signin":
+		f.signinSeen = true
+		header.Add("Set-Cookie", "X-CSRF-TOKEN=csrf123; Path=/")
+		body = "<html>signin</html>"
+	case req.URL.Path == "/sso/v2/qrcode/image":
+		f.imageCSRF = req.Header.Get("x-csrf-token")
+		header.Set("Content-Type", "application/json")
+		body = `{"retcode":20000000,"data":{"qrid":"qrid-1"}}`
 	case strings.HasPrefix(req.URL.Path, "/sso/v2/qrcode/check"):
 		header.Set("Content-Type", "application/json")
 		body = f.checkBody
 	case req.URL.Path == "/sso/callback":
 		f.followed = true
 		header.Add("Set-Cookie", "SUB=personal; Path=/")
+		body = "ok"
+	case req.URL.Path == "/sso/login.php":
+		f.altFollowed = true
+		f.altValue = req.URL.Query().Get("alt")
+		header.Add("Set-Cookie", "SUB=altsession; Path=/")
 		body = "ok"
 	default:
 		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: header}, nil
@@ -93,5 +110,47 @@ func TestPollKeepsWaitingAfterScan(t *testing.T) {
 	}
 	if f.followed {
 		t.Fatal("a scan must not finish the login")
+	}
+}
+
+// Confirmation can hand back an alt ticket instead of (or besides) url; the
+// Sina SSO exchange is what plants the weibo.com session cookie.
+func TestPollExchangesAltForSession(t *testing.T) {
+	f := &fakeTransport{checkBody: `{"retcode":20000000,"data":{"alt":"ALT-123"}}`}
+	q, err := newTestLogin(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := q.Poll(context.Background(), "qrid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st != QRConfirmed {
+		t.Fatalf("state = %v, want confirmed", st)
+	}
+	if !f.altFollowed || f.altValue != "ALT-123" {
+		t.Fatalf("alt exchange not followed: followed=%v alt=%q", f.altFollowed, f.altValue)
+	}
+	if !strings.Contains(q.Cookie(), "SUB=altsession") {
+		t.Fatalf("cookie = %q", q.Cookie())
+	}
+}
+
+// Generate must visit /sso/signin for X-CSRF-TOKEN and echo it on the QR call.
+func TestGenerateSendsCSRFToken(t *testing.T) {
+	f := &fakeTransport{}
+	q, err := newTestLogin(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qrid, _, err := q.Generate(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qrid != "qrid-1" {
+		t.Fatalf("qrid = %q", qrid)
+	}
+	if !f.signinSeen || f.imageCSRF != "csrf123" {
+		t.Fatalf("signinSeen=%v csrf=%q", f.signinSeen, f.imageCSRF)
 	}
 }

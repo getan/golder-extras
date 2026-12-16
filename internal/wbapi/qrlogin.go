@@ -48,6 +48,9 @@ type QRLogin struct {
 	http *http.Client
 	// base is the passport host; tests point it at a local server.
 	base string
+	// csrf is the token the login page issues in the X-CSRF-TOKEN cookie; the
+	// QR endpoints want it echoed in the x-csrf-token header.
+	csrf string
 }
 
 // NewQRLogin returns a scan flow with its own jar.
@@ -61,6 +64,17 @@ func NewQRLogin() (*QRLogin, error) {
 
 // Generate asks for a code and returns the qrid plus the payload to render.
 func (q *QRLogin) Generate(ctx context.Context) (qrid, payload string, err error) {
+	// The login page plants X-CSRF-TOKEN; the QR endpoints expect it echoed.
+	if _, err := q.get(ctx, http.MethodGet, q.base+"/sso/signin?entry=miniblog&source=&url=", q.base+"/sso/signin"); err != nil {
+		return "", "", fmt.Errorf("weibo: signin page: %w", err)
+	}
+	if u, perr := url.Parse(q.base); perr == nil {
+		for _, ck := range q.http.Jar.Cookies(u) {
+			if strings.EqualFold(ck.Name, "X-CSRF-TOKEN") {
+				q.csrf = ck.Value
+			}
+		}
+	}
 	endpoint := passportURL + "/sso/v2/qrcode/image?entry=miniblog&size=180"
 	body, err := q.get(ctx, http.MethodGet, endpoint, "https://passport.weibo.com/sso/signin")
 	if err != nil {
@@ -105,6 +119,7 @@ func (q *QRLogin) Poll(ctx context.Context, qrid string) (QRState, error) {
 		Msg     string `json:"msg"`
 		Data    struct {
 			URL string `json:"url"`
+			Alt string `json:"alt"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &w); err != nil {
@@ -115,6 +130,16 @@ func (q *QRLogin) Poll(ctx context.Context, qrid string) (QRState, error) {
 		if w.Data.URL != "" {
 			if _, err := q.get(ctx, http.MethodGet, w.Data.URL, q.base+"/sso/signin"); err != nil {
 				return 0, fmt.Errorf("weibo: finishing login: %w", err)
+			}
+		}
+		if w.Data.Alt != "" {
+			// The confirmed QR's ticket is exchanged at Sina's SSO endpoint;
+			// that exchange is what plants the weibo.com session cookie. Going
+			// only through data.url leaves a passport cookie weibo.com rejects.
+			altURL := "https://login.sina.com.cn/sso/login.php?entry=miniblog&returntype=TEXT" +
+				"&crossdomain=1&cdult=3&domain=weibo.com&savestate=30&alt=" + url.QueryEscape(w.Data.Alt)
+			if _, err := q.get(ctx, http.MethodGet, altURL, q.base+"/sso/signin"); err != nil {
+				return 0, fmt.Errorf("weibo: exchanging login ticket: %w", err)
 			}
 		}
 		return QRConfirmed, nil
@@ -139,7 +164,7 @@ func (q *QRLogin) Poll(ctx context.Context, qrid string) (QRState, error) {
 // Cookie returns the jar's cookies in "k=v; k=v" form.
 func (q *QRLogin) Cookie() string {
 	seen := map[string]string{}
-	for _, host := range []string{webBase, passportURL, "https://login.sina.com.cn"} {
+	for _, host := range []string{webBase, passportURL, "https://login.sina.com.cn", "https://passport.weibo.cn", "https://m.weibo.cn"} {
 		u, err := url.Parse(host)
 		if err != nil {
 			continue
@@ -163,6 +188,9 @@ func (q *QRLogin) get(ctx context.Context, method, endpoint, referer string) ([]
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Referer", referer)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if q.csrf != "" {
+		req.Header.Set("x-csrf-token", q.csrf)
+	}
 	resp, err := q.http.Do(req)
 	if err != nil {
 		return nil, err
