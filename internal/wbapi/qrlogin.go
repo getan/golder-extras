@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -127,10 +128,12 @@ func (q *QRLogin) Poll(ctx context.Context, qrid string) (QRState, error) {
 	}
 	switch w.Retcode {
 	case 20000000:
+		seen := map[string]bool{}
 		if w.Data.URL != "" {
 			if _, err := q.get(ctx, http.MethodGet, w.Data.URL, q.base+"/sso/signin"); err != nil {
 				return 0, fmt.Errorf("weibo: finishing login: %w", err)
 			}
+			seen[w.Data.URL] = true
 		}
 		if w.Data.Alt != "" {
 			// The confirmed QR's ticket is exchanged at Sina's SSO endpoint;
@@ -138,8 +141,16 @@ func (q *QRLogin) Poll(ctx context.Context, qrid string) (QRState, error) {
 			// only through data.url leaves a passport cookie weibo.com rejects.
 			altURL := "https://login.sina.com.cn/sso/login.php?entry=miniblog&returntype=TEXT" +
 				"&crossdomain=1&cdult=3&domain=weibo.com&savestate=30&alt=" + url.QueryEscape(w.Data.Alt)
-			if _, err := q.get(ctx, http.MethodGet, altURL, q.base+"/sso/signin"); err != nil {
+			body, err := q.get(ctx, http.MethodGet, altURL, q.base+"/sso/signin")
+			if err != nil {
 				return 0, fmt.Errorf("weibo: exchanging login ticket: %w", err)
+			}
+			for _, u := range crossDomainURLs(body) {
+				if seen[u] || len(seen) >= 8 {
+					continue
+				}
+				seen[u] = true
+				_, _ = q.get(ctx, http.MethodGet, u, q.base+"/sso/signin")
 			}
 		}
 		return QRConfirmed, nil
@@ -161,23 +172,54 @@ func (q *QRLogin) Poll(ctx context.Context, qrid string) (QRState, error) {
 	return QRExpired, nil
 }
 
-// Cookie returns the jar's cookies in "k=v; k=v" form.
+// Cookie returns the cookies weibo.com itself would receive, in "k=v; k=v"
+// form. Cookies for passport.weibo.com or other hosts must not be merged in:
+// same-named cookies collide, and a different SUB from another host overwrites
+// the real one.
 func (q *QRLogin) Cookie() string {
-	seen := map[string]string{}
-	for _, host := range []string{webBase, passportURL, "https://login.sina.com.cn", "https://passport.weibo.cn", "https://m.weibo.cn"} {
-		u, err := url.Parse(host)
+	u, err := url.Parse(webBase)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for _, ck := range q.http.Jar.Cookies(u) {
+		parts = append(parts, ck.Name+"="+ck.Value)
+	}
+	return strings.Join(parts, "; ")
+}
+
+var crossURLRE = regexp.MustCompile(`https?://[^\s"'\\<>]+`)
+
+// crossDomainURLs extracts the Weibo/Sina cross-domain URLs from an SSO
+// exchange body (JSON or JSONP). Only URLs on Weibo/Sina hosts are returned.
+func crossDomainURLs(body []byte) []string {
+	s := strings.ReplaceAll(string(body), `\/`, "/")
+	s = strings.ReplaceAll(s, `\u0026`, "&")
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range crossURLRE.FindAllString(s, -1) {
+		raw = strings.TrimRight(raw, `.,;)]}"'`)
+		u, err := url.Parse(raw)
 		if err != nil {
 			continue
 		}
-		for _, ck := range q.http.Jar.Cookies(u) {
-			seen[ck.Name] = ck.Value
+		host := strings.ToLower(u.Hostname())
+		if host != "weibo.com" && !strings.HasSuffix(host, ".weibo.com") &&
+			host != "weibo.cn" && !strings.HasSuffix(host, ".weibo.cn") &&
+			host != "sina.com.cn" && !strings.HasSuffix(host, ".sina.com.cn") {
+			continue
 		}
+		path := strings.ToLower(u.Path)
+		if strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".css") || strings.HasSuffix(path, ".png") {
+			continue
+		}
+		if seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		out = append(out, raw)
 	}
-	parts := make([]string, 0, len(seen))
-	for k, v := range seen {
-		parts = append(parts, k+"="+v)
-	}
-	return strings.Join(parts, "; ")
+	return out
 }
 
 func (q *QRLogin) get(ctx context.Context, method, endpoint, referer string) ([]byte, error) {

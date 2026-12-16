@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,7 @@ type fakeTransport struct {
 	imageCSRF   string
 	altFollowed bool
 	altValue    string
+	wbssoSeen   bool
 }
 
 func (f *fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -38,12 +40,16 @@ func (f *fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		body = f.checkBody
 	case req.URL.Path == "/sso/callback":
 		f.followed = true
-		header.Add("Set-Cookie", "SUB=personal; Path=/")
+		header.Add("Set-Cookie", "SUB=personal; Domain=weibo.com; Path=/")
 		body = "ok"
 	case req.URL.Path == "/sso/login.php":
 		f.altFollowed = true
 		f.altValue = req.URL.Query().Get("alt")
-		header.Add("Set-Cookie", "SUB=altsession; Path=/")
+		header.Set("Content-Type", "application/json")
+		body = `{"result":true,"arrURL":["https://passport.weibo.com/wbsso/login?ticket=abc"]}`
+	case req.URL.Path == "/wbsso/login":
+		f.wbssoSeen = true
+		header.Add("Set-Cookie", "SUB=wbsso-session; Domain=weibo.com; Path=/")
 		body = "ok"
 	default:
 		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: header}, nil
@@ -131,7 +137,10 @@ func TestPollExchangesAltForSession(t *testing.T) {
 	if !f.altFollowed || f.altValue != "ALT-123" {
 		t.Fatalf("alt exchange not followed: followed=%v alt=%q", f.altFollowed, f.altValue)
 	}
-	if !strings.Contains(q.Cookie(), "SUB=altsession") {
+	if !f.wbssoSeen {
+		t.Fatal("the cross-domain URL from the SSO exchange was not visited")
+	}
+	if !strings.Contains(q.Cookie(), "SUB=wbsso-session") {
 		t.Fatalf("cookie = %q", q.Cookie())
 	}
 }
@@ -152,5 +161,26 @@ func TestGenerateSendsCSRFToken(t *testing.T) {
 	}
 	if !f.signinSeen || f.imageCSRF != "csrf123" {
 		t.Fatalf("signinSeen=%v csrf=%q", f.signinSeen, f.imageCSRF)
+	}
+}
+
+func TestCrossDomainURLs(t *testing.T) {
+	body := []byte(`{"arrURL":["https:\/\/passport.weibo.com\/wbsso\/login?ticket=1\u0026x=2","https://evil.example/x"]}`)
+	urls := crossDomainURLs(body)
+	if len(urls) != 1 || urls[0] != "https://passport.weibo.com/wbsso/login?ticket=1&x=2" {
+		t.Fatalf("urls = %v", urls)
+	}
+}
+
+func TestCookieOnlySendsWeiboComDomain(t *testing.T) {
+	jar, _ := cookiejar.New(nil)
+	q := &QRLogin{http: &http.Client{Jar: jar}}
+	web, _ := url.Parse("https://weibo.com")
+	pass, _ := url.Parse("https://passport.weibo.com")
+	jar.SetCookies(web, []*http.Cookie{{Name: "SUB", Value: "web", Path: "/"}})
+	jar.SetCookies(pass, []*http.Cookie{{Name: "SUB", Value: "passport", Path: "/"}, {Name: "ONPASSPORT", Value: "1", Path: "/"}})
+	got := q.Cookie()
+	if !strings.Contains(got, "SUB=web") || strings.Contains(got, "SUB=passport") || strings.Contains(got, "ONPASSPORT") {
+		t.Fatalf("cookie = %q", got)
 	}
 }
