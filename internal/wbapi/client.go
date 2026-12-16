@@ -150,6 +150,15 @@ func (c *Client) cookieHeader() string {
 	return ""
 }
 
+// verifyCookie is the header to try when checking a session: the raw browser
+// form whenever one exists, verified or not. The jar would serialise
+// SUB=a,b,c as SUB="a,b,c", which weibo.com does not recognise as a session.
+func (c *Client) verifyCookie() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rawCookie
+}
+
 // RawCookie returns the header currently pinned for verbatim replay.
 func (c *Client) RawCookie() string {
 	c.mu.Lock()
@@ -322,6 +331,13 @@ func (c *Client) Do(ctx context.Context, method, endpoint string, form url.Value
 // a size cap. It does not follow redirects to the visitor wall, because that
 // turns a JSON call into an HTML page with status 200.
 func (c *Client) raw(ctx context.Context, method, endpoint string, form url.Values) ([]byte, error) {
+	return c.rawWithCookie(ctx, method, endpoint, form, c.cookieHeader())
+}
+
+// rawWithCookie sends an explicit Cookie header when one is given and bypasses
+// the jar in that case: the jar would append its own (quoted) copy of cookies
+// whose values contain commas, and that copy can win on the server.
+func (c *Client) rawWithCookie(ctx context.Context, method, endpoint string, form url.Values, cookie string) ([]byte, error) {
 	if err := c.throttle(ctx); err != nil {
 		return nil, err
 	}
@@ -336,13 +352,19 @@ func (c *Client) raw(ctx context.Context, method, endpoint string, form url.Valu
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Referer", webBase+"/")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	if ck := c.cookieHeader(); ck != "" {
-		req.Header.Set("Cookie", ck)
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
 	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	resp, err := c.http.Do(req)
+	hc := c.http
+	if cookie != "" {
+		cp := *c.http
+		cp.Jar = nil
+		hc = &cp
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -2,8 +2,10 @@ package wbapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -172,6 +174,7 @@ func (c *Client) HotSearch(ctx context.Context) ([]HotWord, error) {
 // the account and whether the session is personal (as opposed to a visitor).
 func (c *Client) VerifyLogin(ctx context.Context) Account {
 	var w struct {
+		OK   *int `json:"ok"`
 		Data struct {
 			User struct {
 				ID         int64  `json:"id"`
@@ -180,7 +183,13 @@ func (c *Client) VerifyLogin(ctx context.Context) Account {
 			} `json:"user"`
 		} `json:"data"`
 	}
-	if err := c.Do(ctx, "GET", webBase+"/ajax/profile/info", nil, &w); err != nil || w.Data.User.ID == 0 {
+	// Send the raw browser header: the jar re-serialises SUB with commas as
+	// SUB="a,b", and weibo.com then treats the session as a visitor.
+	body, err := c.rawWithCookie(ctx, http.MethodGet, webBase+"/ajax/profile/info", nil, c.verifyCookie())
+	if err != nil {
+		return Account{}
+	}
+	if err := json.Unmarshal(body, &w); err != nil || (w.OK != nil && *w.OK == 0) || w.Data.User.ID == 0 {
 		return Account{}
 	}
 	id := w.Data.User.IDStr
