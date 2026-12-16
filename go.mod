@@ -9,6 +9,7 @@ require (
 	github.com/go-musicfox/netease-music v1.7.0
 	github.com/gotd/td v0.159.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/refraction-networking/utls v1.8.2
 	golang.org/x/term v0.44.0
 	rsc.io/qr v0.2.0
 )
@@ -55,7 +56,6 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/ogen-go/ogen v1.22.0 // indirect
-	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect

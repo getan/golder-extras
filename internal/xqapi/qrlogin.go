@@ -11,7 +11,6 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // QRState is one step of the scan-login state machine Xueqiu's page uses.
@@ -71,7 +70,7 @@ func NewQRLogin() (*QRLogin, error) {
 	base, _ := url.Parse("https://www.xueqiu.com")
 	jar.SetCookies(base, []*http.Cookie{{Name: "device_id", Value: device, Path: "/"}})
 	return &QRLogin{
-		http: &http.Client{Timeout: 20 * time.Second, Jar: jar},
+		http: newHTTPClient(jar),
 		base: "https://www.xueqiu.com",
 	}, nil
 }

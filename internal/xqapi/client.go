@@ -15,7 +15,6 @@ import (
 	"html"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,7 +25,7 @@ import (
 )
 
 const (
-	userAgent   = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+	userAgent   = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 	referer     = "https://xueqiu.com/"
 	homeURL     = "https://xueqiu.com/hq"
 	minInterval = 300 * time.Millisecond
@@ -51,11 +50,16 @@ type Client struct {
 	// polled and the check costs a request.
 	verified  bool
 	checkedAt time.Time
+
+	// bootMu serializes the homepage visit; bootstrapped records that it ran
+	// (or is cleared to force a fresh one after a rotated token).
+	bootMu       sync.Mutex
+	bootstrapped bool
 }
 
 // New returns a client whose cookie lives under dir.
 func New(dir string) *Client {
-	return &Client{dir: dir, http: &http.Client{Timeout: 20 * time.Second}}
+	return &Client{dir: dir, http: newHTTPClient(nil)}
 }
 
 func (c *Client) cookiePath() string { return filepath.Join(c.dir, "cookies.json") }
@@ -162,39 +166,78 @@ func (c *Client) VerifyLogin(ctx context.Context) bool {
 	return ok
 }
 
-// BootstrapAnonymous fetches xueqiu.com and keeps the token it hands out. It
-// covers quotes and F10; kline and everything personal answer 400016.
+// BootstrapAnonymous visits the homepage and keeps the cookies it hands out.
+// With an existing cookie the visit also refreshes acw_tc and any rotated
+// xq_a_token, which the JSON endpoints require: a direct API call with only
+// the stored token answers 400016 even when the session is still valid.
 func (c *Client) BootstrapAnonymous(ctx context.Context) error {
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return err
+	c.bootMu.Lock()
+	defer c.bootMu.Unlock()
+	return c.bootstrapLocked(ctx)
+}
+
+// ensureBootstrapped runs the homepage visit once before the first API call.
+func (c *Client) ensureBootstrapped(ctx context.Context) error {
+	c.bootMu.Lock()
+	defer c.bootMu.Unlock()
+	c.mu.Lock()
+	done := c.bootstrapped
+	c.mu.Unlock()
+	if done {
+		return nil
 	}
-	hc := &http.Client{Jar: jar, Timeout: 20 * time.Second}
+	return c.bootstrapLocked(ctx)
+}
+
+func (c *Client) bootstrapLocked(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, homeURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
-	resp, err := hc.Do(req)
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	if ck := c.cookieHeader(); ck != "" {
+		req.Header.Set("Cookie", ck)
+	}
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("xueqiu: bootstrap: %w", err)
 	}
 	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("xueqiu: bootstrap: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("xueqiu: bootstrap: http %d", resp.StatusCode)
 	}
-	base, _ := url.Parse("https://xueqiu.com")
-	var parts []string
-	for _, ck := range jar.Cookies(base) {
-		parts = append(parts, ck.Name+"="+ck.Value)
+	if b := bytes.TrimSpace(raw); len(b) > 0 && b[0] == '<' {
+		if strings.EqualFold(htmlPageTitle(b), "Security Verification") {
+			return htmlResponseError(b)
+		}
 	}
-	raw := strings.Join(parts, "; ")
-	if !strings.Contains(raw, "xq_a_token=") {
+	merged := mergeSetCookies(c.cookieHeader(), resp)
+	if !strings.Contains(merged, "xq_a_token=") {
 		return fmt.Errorf("xueqiu: bootstrap did not issue xq_a_token")
 	}
-	c.SetCookie(raw)
+	c.SetCookie(merged)
+	_ = c.Save()
+	c.mu.Lock()
+	c.bootstrapped = true
+	c.mu.Unlock()
 	return nil
+}
+
+// mergeResponseCookies keeps rotated cookies (xq_a_token, acw_tc) in memory
+// and on disk so the next refresh does not fall back to a stale token.
+func (c *Client) mergeResponseCookies(resp *http.Response) {
+	before := c.cookieHeader()
+	merged := mergeSetCookies(before, resp)
+	if merged != before {
+		c.SetCookie(merged)
+		_ = c.Save()
+	}
 }
 
 func (c *Client) throttle(ctx context.Context) error {
@@ -238,6 +281,9 @@ func (c *Client) Do(ctx context.Context, method, endpoint string, form url.Value
 // only place the full body of a long post is available: the JSON status
 // endpoints answer 400016 for it, and the feed ships a summary.
 func (c *Client) DoText(ctx context.Context, endpoint string) (string, error) {
+	if err := c.ensureBootstrapped(ctx); err != nil {
+		return "", err
+	}
 	if err := c.throttle(ctx); err != nil {
 		return "", err
 	}
@@ -256,6 +302,7 @@ func (c *Client) DoText(ctx context.Context, endpoint string) (string, error) {
 		return "", fmt.Errorf("xueqiu: %w", err)
 	}
 	defer resp.Body.Close()
+	c.mergeResponseCookies(resp)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return "", fmt.Errorf("xueqiu: read: %w", err)
@@ -274,7 +321,26 @@ func (c *Client) DoText(ctx context.Context, endpoint string) (string, error) {
 
 var errRateLimited = errors.New("xueqiu: rate limited")
 
+// doOnce bootstraps once, then retries a login-required answer once after a
+// fresh homepage visit (the token rotates during the day).
 func (c *Client) doOnce(ctx context.Context, method, endpoint string, form url.Values, out any) error {
+	if err := c.ensureBootstrapped(ctx); err != nil {
+		return err
+	}
+	err := c.doOnceRaw(ctx, method, endpoint, form, out)
+	if err == nil || !errors.Is(err, ErrLoginRequired) {
+		return err
+	}
+	c.mu.Lock()
+	c.bootstrapped = false
+	c.mu.Unlock()
+	if berr := c.ensureBootstrapped(ctx); berr != nil {
+		return err
+	}
+	return c.doOnceRaw(ctx, method, endpoint, form, out)
+}
+
+func (c *Client) doOnceRaw(ctx context.Context, method, endpoint string, form url.Values, out any) error {
 	if err := c.throttle(ctx); err != nil {
 		return err
 	}
@@ -300,6 +366,7 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint string, form url.V
 		return fmt.Errorf("xueqiu: %w", err)
 	}
 	defer resp.Body.Close()
+	c.mergeResponseCookies(resp)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return fmt.Errorf("xueqiu: read: %w", err)
@@ -331,23 +398,28 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint string, form url.V
 // htmlResponseError turns an HTML answer (login wall, captcha, risk control)
 // into a message that names the page instead of a raw JSON decode failure.
 func htmlResponseError(raw []byte) error {
-	title := ""
-	s := string(raw)
-	if i := strings.Index(strings.ToLower(s), "<title"); i >= 0 {
-		if j := strings.Index(s[i:], ">"); j >= 0 {
-			rest := s[i+j+1:]
-			if k := strings.Index(strings.ToLower(rest), "</title>"); k >= 0 {
-				title = strings.TrimSpace(html.UnescapeString(rest[:k]))
-			}
-		}
-	}
-	if strings.EqualFold(strings.TrimSpace(title), "Security Verification") {
+	title := htmlPageTitle(raw)
+	if strings.EqualFold(title, "Security Verification") {
 		return fmt.Errorf("xueqiu: 雪球要求安全验证（Security Verification）：请在这台机器的浏览器打开 https://xueqiu.com 完成验证，然后执行 golder-xueqiu login 重新登录（或稍后重试）")
 	}
 	if title != "" {
 		return fmt.Errorf("xueqiu: the endpoint answered an HTML page (%q) instead of JSON; the session may have expired or the request was blocked", title)
 	}
 	return fmt.Errorf("xueqiu: the endpoint answered HTML instead of JSON; the session may have expired or the request was blocked")
+}
+
+// htmlPageTitle extracts and unescapes a page's <title>.
+func htmlPageTitle(raw []byte) string {
+	s := string(raw)
+	if i := strings.Index(strings.ToLower(s), "<title"); i >= 0 {
+		if j := strings.Index(s[i:], ">"); j >= 0 {
+			rest := s[i+j+1:]
+			if k := strings.Index(strings.ToLower(rest), "</title>"); k >= 0 {
+				return strings.TrimSpace(html.UnescapeString(rest[:k]))
+			}
+		}
+	}
+	return ""
 }
 
 // checkEnvelope turns the provider's several error shapes into one error.
