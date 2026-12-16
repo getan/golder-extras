@@ -170,6 +170,11 @@ environment variables. Playback uses `mpv` when it is installed (pause, seek,
 track-end events) and falls back to the system player otherwise; `status` reports
 which backend is active and what it supports.
 
+The queue starts in **列表循环** (list order, wrapping). `m` — or the repeat
+control in the UI — cycles 列表循环 → 单曲循环 → 随机; the choice is saved in
+`playback.json` next to the cookies. 漫游 is a separate endless personal-FM
+queue, and `r` draws a new batch.
+
 **Bilibili**
 
 ```sh
@@ -240,8 +245,26 @@ cached path. Voice notes and audio go to `mpv`, falling back to macOS
 
 ### Install into Golder (MCP)
 
-The MCP adapter is a thin stdio bridge to the running daemon. Add it to
-`$GOLDER_HOME/config.toml` and approve the source:
+The MCP adapter is a thin stdio bridge to the running daemon. Four programs
+ship a `connect` command that registers the binary and enables the source, so
+no config file has to be written by hand:
+
+```sh
+golder-netease connect
+golder-bilibili connect
+golder-xueqiu connect
+golder-weibo connect
+```
+
+Run it after the program is installed and the daemon has a session. It finds
+its own executable and runs `golder mcp remove/add/enable` with the matching
+source name; on Golder versions that support `--state-dir`, the extension runs
+in its own sandboxed home and the current session cookie is copied there.
+Re-run `connect` after upgrading or moving the binary. `--dry-run` prints the
+commands instead of running them, and `golder` must be on `PATH`.
+
+Telegram has no `connect` helper yet; add it manually (or start from its
+`print-config` output):
 
 ```toml
 [mcp.servers.telegram]
@@ -271,11 +294,9 @@ golder mcp inspect telegram
 golder mcp enable telegram --yes
 ```
 
-`golder-telegram print-config` prints the same table with the binary's path
-already filled in.
-
-The same pattern applies to every program: each `print-config` fills in the
-binary path, and each `connect` registers itself with Golder.
+`golder-telegram print-config` prints that table with the binary's path
+already filled in. Every program has the same `print-config`, and the four
+with `connect` register themselves in one step.
 
 | Program | Config table | MCP tools |
 |---|---|---|
