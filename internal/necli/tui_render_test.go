@@ -78,3 +78,14 @@ func TestViewMarksPlayingRow(t *testing.T) {
 		t.Fatalf("marker did not move with the player:\n%s", m.View())
 	}
 }
+
+// The playing row must be more than a small glyph: bold and coloured so it
+// stands out from the dim artist column and the plain rows.
+func TestPlayingStyleIsBoldAndColoured(t *testing.T) {
+	if !playingStyle.GetBold() {
+		t.Fatal("playing row style is not bold")
+	}
+	if playingStyle.GetForeground() == nil {
+		t.Fatal("playing row style has no foreground colour")
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getan/golder-extras/internal/api"
 	"github.com/getan/golder-extras/internal/player"
 )
 
@@ -77,5 +78,42 @@ func TestAutoAdvanceLoopMovesToNextEntry(t *testing.T) {
 func TestAutoAdvanceShuffleMovesElsewhere(t *testing.T) {
 	if got := playAfterEnded(t, RepeatShuffle); got.ID == 0 || got.ID == 2 {
 		t.Fatalf("RepeatShuffle played %d, want another entry", got.ID)
+	}
+}
+
+func TestShufflePrevReturnsPlaybackHistory(t *testing.T) {
+	q := newAdvanceQueue()
+	next := q.ShuffleNext(func(n int) int { return 0 })
+	if next == nil || next.ID == 2 {
+		t.Fatalf("shuffle next = %+v, want another track", next)
+	}
+	back := q.PrevPlayed()
+	if back == nil || back.ID != 2 {
+		t.Fatalf("prev played = %+v, want the original track 2", back)
+	}
+	if idx, _ := q.Position(); idx != 1 {
+		t.Fatalf("queue index after prev = %d, want 1", idx)
+	}
+}
+
+func TestStepShuffleNextPrev(t *testing.T) {
+	q := newAdvanceQueue()
+	p := &autoAdvancePlayer{events: make(chan player.Event), played: make(chan player.Track, 2)}
+	d := Daemon{Queue: q, Repeat: &repeatState{mode: RepeatShuffle}, Player: p}
+	svc := &Service{api: &api.Client{}, player: p, queue: q}
+	ctx := context.Background()
+	if _, err := d.step(ctx, svc, +1); err != nil {
+		t.Fatal(err)
+	}
+	next := <-p.played
+	if next.ID == 2 || next.ID == 0 {
+		t.Fatalf("shuffle next played %d, want another track", next.ID)
+	}
+	if _, err := d.step(ctx, svc, -1); err != nil {
+		t.Fatal(err)
+	}
+	back := <-p.played
+	if back.ID != 2 {
+		t.Fatalf("shuffle prev played %d, want the original track 2", back.ID)
 	}
 }

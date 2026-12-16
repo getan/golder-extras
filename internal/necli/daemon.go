@@ -474,19 +474,29 @@ func (d Daemon) playList(ctx context.Context, svc *Service, p playListParams) (a
 
 // step moves the queue one track and starts it.
 func (d Daemon) step(ctx context.Context, svc *Service, dir int) (any, error) {
+	mode := d.Repeat.get()
 	var t *player.Track
 	if dir > 0 {
-		t = d.Queue.Next()
-		// Pressing next on the last row used to fail with "no next track"
-		// even when autoplay would have refilled the queue a moment later.
-		// 漫游 is a stream: fetching the next batch here is what makes the
-		// button behave like the autoplay it sits beside.
-		if t == nil && d.Queue.Endless() && d.Queue.AtEnd() {
-			d.refillEndless(ctx, svc, func(string, ...any) {})
+		if mode == RepeatShuffle {
+			t = d.Queue.ShuffleNext(func(n int) int { return rand.IntN(n) })
+		} else {
 			t = d.Queue.Next()
+			// Pressing next on the last row used to fail with "no next track"
+			// even when autoplay would have refilled the queue a moment later.
+			// 漫游 is a stream: fetching the next batch here is what makes the
+			// button behave like the autoplay it sits beside.
+			if t == nil && d.Queue.Endless() && d.Queue.AtEnd() {
+				d.refillEndless(ctx, svc, func(string, ...any) {})
+				t = d.Queue.Next()
+			}
 		}
 	} else {
-		t = d.Queue.Prev()
+		if mode == RepeatShuffle {
+			t = d.Queue.PrevPlayed()
+		}
+		if t == nil {
+			t = d.Queue.Prev()
+		}
 	}
 	if t == nil {
 		return nil, fmt.Errorf("no %s track in the queue", map[int]string{1: "next", -1: "previous"}[dir])

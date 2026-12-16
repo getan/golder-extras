@@ -18,6 +18,9 @@ type Queue struct {
 	tracks  []player.Track
 	pos     int // index of the current track, -1 when nothing is loaded
 	current int64
+	// history is the recent playback order, used by the shuffle-mode previous
+	// button: random next has no list position to walk back to.
+	history []int64
 	// endless marks a queue that may be extended from a provider (personal FM).
 	// It is a plain bool rather than a callback so the queue stays a data
 	// structure and the daemon keeps the network.
@@ -27,6 +30,22 @@ type Queue struct {
 // NewQueue returns an empty queue.
 func NewQueue() *Queue { return &Queue{pos: -1} }
 
+// remember records the entry being left so a shuffle-mode previous button can
+// return to it. Callers hold q.mu.
+func (q *Queue) remember() {
+	if q.pos < 0 || q.pos >= len(q.tracks) {
+		return
+	}
+	id := q.tracks[q.pos].ID
+	if n := len(q.history); n > 0 && q.history[n-1] == id {
+		return
+	}
+	q.history = append(q.history, id)
+	if len(q.history) > 100 {
+		q.history = q.history[len(q.history)-100:]
+	}
+}
+
 // Replace resets the queue to tracks and puts the cursor before the first.
 func (q *Queue) Replace(tracks []player.Track) {
 	q.mu.Lock()
@@ -34,6 +53,7 @@ func (q *Queue) Replace(tracks []player.Track) {
 	q.tracks = append([]player.Track(nil), tracks...)
 	q.pos = -1
 	q.current = 0
+	q.history = nil
 }
 
 // SetEndless records whether this queue can be extended by its provider.
@@ -100,6 +120,7 @@ func (q *Queue) Next() *player.Track {
 	if q.pos+1 >= len(q.tracks) {
 		return nil
 	}
+	q.remember()
 	q.pos++
 	t := q.tracks[q.pos]
 	q.current = t.ID
@@ -123,6 +144,27 @@ func (q *Queue) Prev() *player.Track {
 	t := q.tracks[q.pos]
 	q.current = t.ID
 	return &t
+}
+
+// PrevPlayed steps back through the recorded playback history. It is the
+// shuffle-mode previous button: random next has no list position to walk back
+// to. Entries no longer in the queue are skipped.
+func (q *Queue) PrevPlayed() *player.Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.history) > 0 {
+		id := q.history[len(q.history)-1]
+		q.history = q.history[:len(q.history)-1]
+		for i := range q.tracks {
+			if q.tracks[i].ID == id {
+				q.pos = i
+				q.current = id
+				t := q.tracks[i]
+				return &t
+			}
+		}
+	}
+	return nil
 }
 
 // Snapshot returns the queue contents, for the UI and the MCP tool.
@@ -161,6 +203,9 @@ func (q *Queue) Jump(i int) *player.Track {
 	if i < 0 || i >= len(q.tracks) {
 		return nil
 	}
+	if i != q.pos {
+		q.remember()
+	}
 	q.pos = i
 	t := q.tracks[i]
 	q.current = t.ID
@@ -174,6 +219,7 @@ func (q *Queue) WrapNext() *player.Track {
 	if len(q.tracks) == 0 {
 		return nil
 	}
+	q.remember()
 	q.pos = (q.pos + 1) % len(q.tracks)
 	t := q.tracks[q.pos]
 	q.current = t.ID
@@ -210,6 +256,7 @@ func (q *Queue) ShuffleNext(randFn func(n int) int) *player.Track {
 	if len(q.tracks) == 1 {
 		q.pos = 0
 	} else {
+		q.remember()
 		i := randFn(len(q.tracks) - 1)
 		if i >= q.pos {
 			i++

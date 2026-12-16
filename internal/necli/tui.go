@@ -827,10 +827,11 @@ func clampVolume(v int) int {
 }
 
 var (
-	titleStyle  = lipgloss.NewStyle().Bold(true)
-	activeStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	titleStyle   = lipgloss.NewStyle().Bold(true)
+	activeStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	playingStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214"))
+	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 )
 
 // tab renders one fixed-width (10-cell) tab, so a click maps to x/10.
@@ -942,6 +943,7 @@ func (m *TUI) View() string {
 
 func (m *TUI) renderRow(i int, selected bool) string {
 	var label, sub string
+	playing := false
 	// The playing marker is the track id from the player, not the cursor and
 	// not the queue index: it must move by itself when playback advances, in
 	// every view (liked/roam/search/queue).
@@ -952,9 +954,7 @@ func (m *TUI) renderRow(i int, selected bool) string {
 		}
 		t := m.queue.Tracks[i]
 		label, sub = t.Name, t.Artist
-		if playingID != 0 && t.ID == playingID {
-			label = "♪ " + label
-		}
+		playing = playingID != 0 && t.ID == playingID
 	} else {
 		list := m.list(m.view)
 		if i >= len(list) {
@@ -962,15 +962,17 @@ func (m *TUI) renderRow(i int, selected bool) string {
 		}
 		s := list[i]
 		label, sub = s.Name, strings.Join(s.Artists, " / ")
-		if playingID != 0 && s.ID == playingID {
-			label = "♪ " + label
-		}
+		playing = playingID != 0 && s.ID == playingID
 	}
 	line := fmt.Sprintf("%-44s %s", clip(label, 44), dimStyle.Render(clip(sub, 28)))
-	if selected {
+	switch {
+	case playing:
+		return playingStyle.Render("♪ " + line)
+	case selected:
 		return activeStyle.Render("› " + line)
+	default:
+		return "  " + line
 	}
-	return "  " + line
 }
 
 func accountLine(st Status) string {

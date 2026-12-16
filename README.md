@@ -173,7 +173,8 @@ which backend is active and what it supports.
 The queue starts in **列表循环** (list order, wrapping). `m` — or the repeat
 control in the UI — cycles 列表循环 → 单曲循环 → 随机; the choice is saved in
 `playback.json` next to the cookies. 漫游 is a separate endless personal-FM
-queue, and `r` draws a new batch.
+queue, and `r` draws a new batch. In 随机, `n` picks another entry and `p`
+walks back through playback history; the other modes keep list order.
 
 **Bilibili**
 
