@@ -233,7 +233,8 @@ enabled = false
 transport = "stdio"
 command = %q
 args = ["mcp"]
-allowed_tools = ["bili_status", "bili_popular", "bili_search", "bili_info"]
+allowed_tools = ["bili_status", "bili_popular", "bili_search", "bili_info",
+  "bili_play", "bili_pause", "bili_resume", "bili_stop", "bili_seek", "bili_set_volume"]
 call_timeout = "60s"
 network = false
 state_dir = true

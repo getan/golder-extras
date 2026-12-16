@@ -25,11 +25,16 @@ protocol's query with `OK` but never paints a pixel — `--vo=kitty` leaves the
 pane blank. `tct` renders everywhere.
 
 **Who runs mpv matters.** The daemon is started detached (`Setsid`) and its
-stdout is a log file, so an mpv child of the daemon can only lose its frames —
-in the first implementation they went into `daemon.log`, which produced sound
-with no picture. Playback therefore belongs to the process that owns the
-terminal: the TUI hands the pane to mpv with `tea.ExecProcess`, and the CLI runs
-it attached to the caller's tty. The daemon only resolves signed URLs.
+stdout is a log file, so an mpv child rendering ANSI blocks there can only lose
+its frames — in the first implementation they went into `daemon.log`, which
+produced sound with no picture. Two paths exist now:
+
+- terminal rendering (`tct`/`kitty`) belongs to the process that owns the
+  terminal: the TUI hands the pane to mpv with `tea.ExecProcess`, and the CLI
+  runs it attached to the caller's tty;
+- the daemon-owned player (started lazily on the first `play`) opens mpv's own
+  `--vo=gpu` window instead, keeping it on top so a detached window does not
+  hide behind the terminal. This is the path the MCP tools drive.
 
 DASH serves video and audio as two URLs. The player side-loads the audio track
 (`audio-files`) before `loadfile`, so both streams start together and no
@@ -75,6 +80,9 @@ URL, and claiming success without it is the mistake the Weibo client made.
 | `bili_popular` | 综合热门 |
 | `bili_search` | keyword search |
 | `bili_info` | resolve one bvid without playing |
+| `bili_play` | resolve and play one bvid (optionally one part) |
+| `bili_pause` / `bili_resume` / `bili_stop` | transport |
+| `bili_seek` / `bili_set_volume` | position and volume |
 
 ## State
 
