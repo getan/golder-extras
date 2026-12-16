@@ -11,12 +11,18 @@ never fight over state or start duplicate sessions.
 
 | Program | What it is | Golder controls it through |
 |---|---|---|
-| `golder-telegram` | Telegram client with a terminal UI | MCP stdio bridge to the running instance |
-| `golder-netease` | NetEase Cloud Music player with a terminal UI | MCP stdio bridge to the running instance |
+| `golder-telegram` | Telegram client with a terminal UI | MCP `telegram_*` tools |
+| `golder-netease` | NetEase Cloud Music player with a terminal UI | MCP `netease_*` tools |
+| `golder-bilibili` | Bilibili viewer: 热门, 推荐, 搜索 and playback | MCP `bili_*` tools |
+| `golder-xueqiu` | Xueqiu client: quotes, watchlists, 组合, 动态 | MCP `xueqiu_*` tools |
+| `golder-weibo` | Weibo reader: 推荐 and 热搜 | MCP `weibo_*` tools |
 
-Both programs are implemented. `golder-telegram` covers text, photos, voice
-notes, audio and files; `golder-netease` covers search, playlists, playback and
-queue control. They share the daemon plumbing described in
+All five programs are implemented. `golder-telegram` covers text, photos,
+voice notes, audio and files; `golder-netease` covers search, playlists,
+playback, queue and lyrics; `golder-bilibili` covers the popular list, an
+endless recommendation feed, search and video playback; `golder-xueqiu` covers
+quotes, K-line, watchlists, 组合广场, holdings and 动态; `golder-weibo` covers
+the 推荐 feed and 热搜. They share the daemon plumbing described in
 [docs/architecture.md](docs/architecture.md) and nothing else.
 
 ## Why not part of Golder
@@ -53,28 +59,32 @@ Golder build. Keeping them here means:
 - The adapter is started by Golder as an ordinary MCP stdio server, so Golder's
   existing approval, fingerprint and timeout rules apply unchanged.
 
-The terminal UI is a client of the same daemon. Quitting the NetEase TUI stops
-playback (the daemon keeps running); closing the Telegram UI does not drop its
-session. The daemon keeps running until you stop it, and starting the program
-again attaches to the running instance.
+The terminal UI is a client of the same daemon. Quitting a playback TUI stops
+playback; closing the Telegram UI does not drop its session. The daemon keeps
+running until you stop it, and starting the program again attaches to the
+running instance.
 
 ## Install
 
 ### Download a release
 
-The two programs are versioned **independently**. Each has its own tag prefix,
+The programs are versioned **independently**. Each has its own tag prefix,
 its own goreleaser config and its own release page, so a NetEase release never
-republishes a Telegram binary that did not change, and the two version numbers
-do not have to move together.
+republishes a Telegram binary that did not change, and the version numbers do
+not have to move together.
 
 | Program | Tag prefix | Example | Archive |
 |---|---|---|---|
-| `golder-telegram` | `telegram-v*` | `telegram-v0.2.1` | `golder-telegram_0.2.1_<os>_<arch>.tar.gz` |
-| `golder-netease` | `netease-v*` | `netease-v0.2.1` | `golder-netease_0.2.1_<os>_<arch>.tar.gz` |
+| `golder-telegram` | `telegram-v*` | `telegram-v0.3.0` | `golder-telegram_0.3.0_<os>_<arch>.tar.gz` |
+| `golder-netease` | `netease-v*` | `netease-v0.3.12` | `golder-netease_0.3.12_<os>_<arch>.tar.gz` |
+| `golder-bilibili` | `bilibili-v*` | `bilibili-v0.1.19` | `golder-bilibili_0.1.19_<os>_<arch>.tar.gz` |
+| `golder-xueqiu` | `xueqiu-v*` | `xueqiu-v0.1.11` | `golder-xueqiu_0.1.11_<os>_<arch>.tar.gz` |
+| `golder-weibo` | `weibo-v*` | `weibo-v0.1.6` | `golder-weibo_0.1.6_<os>_<arch>.tar.gz` |
 
-Both programs continue from **0.2.0**, the last joint release, which is why
-their first independent versions are `0.2.1` rather than a new `0.1.0`: their
-numbers must not move backwards.
+Telegram and NetEase continue from **0.2.0**, the last joint release, which is
+why their first independent versions were `0.2.1` rather than a new `0.1.0`:
+their numbers must not move backwards. Bilibili, Xueqiu and Weibo started their
+own `0.1.x` lines.
 
 Archives cover `darwin` and `linux` on `amd64` and `arm64`. Every program is
 pure Go (`CGO_ENABLED=0`), so the archive you download is the same code that
@@ -82,7 +92,7 @@ runs on the build machine.
 
 ```sh
 # pick the archive for this machine
-tar -xzf golder-telegram_0.2.1_darwin_arm64.tar.gz
+tar -xzf golder-telegram_0.3.0_darwin_arm64.tar.gz
 install -m 0755 golder-telegram ~/.local/bin/
 golder-telegram --version
 ```
@@ -97,6 +107,9 @@ git clone https://github.com/getan/golder-extras
 cd golder-extras
 go build -o ~/.local/bin/golder-telegram ./telegram/cmd/golder-telegram
 go build -o ~/.local/bin/golder-netease  ./netease/cmd/golder-netease
+go build -o ~/.local/bin/golder-bilibili ./bilibili/cmd/golder-bili
+go build -o ~/.local/bin/golder-xueqiu  ./xueqiu/cmd/golder-xueqiu
+go build -o ~/.local/bin/golder-weibo   ./weibo/cmd/golder-weibo
 ```
 
 ### First run
@@ -157,7 +170,50 @@ environment variables. Playback uses `mpv` when it is installed (pause, seek,
 track-end events) and falls back to the system player otherwise; `status` reports
 which backend is active and what it supports.
 
-### Terminal commands
+**Bilibili**
+
+```sh
+golder-bilibili login   # QR code; -cookie pastes a browser cookie instead
+golder-bilibili up
+```
+
+The TUI has three tabs: 热门, 推荐 (an endless home feed that appends the next
+page when the cursor reaches the last row) and 搜索. `r` refreshes the current
+list. Enter plays in the daemon-owned mpv window, kept above normal windows so
+the launching pane stays usable; `GOLDER_BILI_VO=tct` or `kitty` plays inside
+the terminal instead (the header shows 内嵌 tct/kitty). `halt` stops playback
+and closes the player, and `doctor` reports the playback mode, mpv path, daemon
+version and last play error. A visitor session plays 480P; logging in raises
+the quality ceiling.
+
+**Xueqiu**
+
+```sh
+golder-xueqiu login     # QR code; --cookie pastes xq_a_token=…; u=…
+golder-xueqiu up
+```
+
+Tabs: 自选, 详情, 组合, 动态 and 搜索. It covers quotes, K-line, watchlists,
+组合广场, holdings, timelines, posts, comments and likes. Quotes work
+anonymously; personal data needs the cookie. Requests use a Chrome TLS
+fingerprint over a direct connection (the system proxy's exit is what triggers
+Xueqiu's WAF), and a homepage visit runs first to pick up `acw_tc` and the
+rotated token, so no manual cookie paste is needed after login.
+
+**Weibo**
+
+```sh
+golder-weibo login      # QR code; -cookie pastes a browser cookie instead
+golder-weibo up
+```
+
+Two tabs: 推荐 (the home feed) and 热搜. Both work with a visitor session; the
+QR login adds a personal session for future personal endpoints. The QR flow
+exchanges the login ticket through Sina's SSO and keeps only the cookies
+weibo.com itself would receive. `hot` prints one page with its cursor and
+`search [kw]` prints 热搜.
+
+### Telegram terminal commands
 
 ```
 /chats                       list the newest chats
@@ -218,6 +274,22 @@ golder mcp enable telegram --yes
 `golder-telegram print-config` prints the same table with the binary's path
 already filled in.
 
+The same pattern applies to every program: each `print-config` fills in the
+binary path, and each `connect` registers itself with Golder.
+
+| Program | Config table | MCP tools |
+|---|---|---|
+| `golder-telegram` | `[mcp.servers.telegram]` | `telegram_*` (10 tools) |
+| `golder-netease` | `[mcp.servers.netease]` | `netease_*` (19 tools) |
+| `golder-bilibili` | `[mcp.servers.bilibili]` | `bili_status`, `bili_popular`, `bili_search`, `bili_info` |
+| `golder-xueqiu` | `[mcp.servers.xueqiu]` | `xueqiu_*` (14 tools: quotes, K-line, watchlists, 组合, holdings, 动态, posts, comments, likes) |
+| `golder-weibo` | `[mcp.servers.weibo]` | `weibo_status`, `weibo_hot`, `weibo_hot_search` |
+
+Message, feed and post content is untrusted data in every program. Outbound
+writes are gated the same way: Telegram send, Xueqiu post/comment/like and
+NetEase like first return a ticket that the person approves in the terminal.
+Bilibili and Weibo are read-only for the agent.
+
 `network = false` is deliberate: the adapter only reaches the local daemon
 socket. The daemon, started by you, is what uses the network. Do not put
 credentials in this table; logging in happens in the terminal.
@@ -245,28 +317,36 @@ once.
 
 ### State and privacy
 
-Everything lives in `~/.local/state/golder-telegram/` (override with
-`GOLDER_TELEGRAM_HOME` or `--state`), mode `0700`:
+Each program keeps its state under `~/.local/state/golder-<program>/`, mode
+`0700`, and accepts `--state DIR` plus an environment override:
 
-| File | Contents |
-|---|---|
-| `session.json` | the account credential; never commit it |
-| `daemon.sock` | local IPC socket, mode `0600` |
-| `daemon.token` | random IPC token, mode `0600` |
-| `daemon.pid` | background daemon pid |
-| `daemon.log` | daemon log; no message contents |
-| `media/` | downloaded attachments, owner-only |
+| Program | Default directory | Override |
+|---|---|---|
+| Telegram | `~/.local/state/golder-telegram/` | `GOLDER_TELEGRAM_HOME` |
+| NetEase | `~/.local/state/golder-netease/` | `GOLDER_NETEASE_HOME` |
+| Bilibili | `~/.local/state/golder-bilibili/` | `GOLDER_BILIBILI_HOME` |
+| Xueqiu | `~/.local/state/golder-xueqiu/` | `GOLDER_XUEQIU_HOME` |
+| Weibo | `~/.local/state/golder-weibo/` | `GOLDER_WEIBO_HOME` |
 
-There is no push subscription: the daemon reads Telegram on demand when a tool
-or command asks, so the unread counts you see are from the moment of the call.
-Running it does not make it a always-on client.
+The layout is the same in every directory: the session credential
+(`session.json` for Telegram, `cookies.json` for the others), `daemon.sock`,
+`daemon.token`, `daemon.pid` and `daemon.log`. Telegram also keeps downloaded
+attachments in `media/`. Nothing is committed, and credentials stay owner-only.
+
+For Telegram specifically there is no push subscription: the daemon reads
+Telegram on demand when a tool or command asks, so the unread counts you see
+are from the moment of the call. Running it does not make it an always-on
+client.
 
 ## Layout
 
 ```text
-telegram/   Telegram daemon, terminal UI and MCP adapter
+bilibili/   Bilibili daemon, terminal UI and MCP adapter
 netease/    NetEase Cloud Music daemon, terminal UI and MCP adapter
-internal/   packages both programs share
+telegram/   Telegram daemon, terminal UI and MCP adapter
+weibo/      Weibo daemon, terminal UI and MCP adapter
+xueqiu/     Xueqiu daemon, terminal UI and MCP adapter
+internal/   packages the programs share
 docs/       architecture, research notes and the adapter contract
 ```
 
@@ -279,7 +359,7 @@ and, just as importantly, what is deliberately not.
 
 ## Status
 
-Both programs are implemented. See [docs/architecture.md](docs/architecture.md)
+All five programs are implemented. See [docs/architecture.md](docs/architecture.md)
 for the shared structure, [docs/research.md](docs/research.md) for the library
 choices and what was verified against the live services, and
 [docs/contract.md](docs/contract.md) for the adapter contract.
