@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/getan/golder-extras/internal/daemon"
 )
 
 const mcpID = "bilibili"
@@ -67,6 +69,8 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 		if i == 1 && persistent {
 			if err := seedExtension(state, out); err != nil {
 				fmt.Fprintln(out, "warning: could not copy the session into the extension HOME:", err)
+			} else if err := startExtensionDaemon(ctx, out); err != nil {
+				fmt.Fprintln(out, "warning: could not start the extension daemon:", err)
 			}
 		}
 	}
@@ -88,22 +92,24 @@ func extensionHome() (string, error) {
 }
 
 // seedExtension copies the session, because the sandboxed extension cannot read
-// the user's state directory.
+// the user's state directory. It also creates the extension HOME even when no
+// cookie exists yet, so the CLI can discover the shared state directory before
+// the first MCP launch.
 func seedExtension(state State, out io.Writer) error {
-	b, err := os.ReadFile(state.Session)
-	if err != nil {
-		if os.IsNotExist(err) {
-			fmt.Fprintln(out, "no saved session yet; the extension starts as a visitor, which still plays 480P")
-			return nil
-		}
-		return err
-	}
 	home, err := extensionHome()
 	if err != nil {
 		return err
 	}
 	dir := filepath.Join(home, ".local", "state", "golder-bilibili")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(state.Session)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fmt.Fprintln(out, "no saved session yet; the extension starts as a visitor, which still plays 480P")
+			return nil
+		}
 		return err
 	}
 	dst := filepath.Join(dir, "cookies.json")
@@ -120,4 +126,28 @@ func isDefaultStateDir(dir string) bool {
 		return false
 	}
 	return dir == filepath.Join(home, ".local", "state", "golder-bilibili")
+}
+
+func startExtensionDaemon(ctx context.Context, out io.Writer) error {
+	home, err := extensionHome()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(home, ".local", "state", "golder-bilibili")
+	st, err := OpenState(dir)
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	started, err := daemon.EnsureRunning(ctx, st, exe, "--state", dir)
+	if err != nil {
+		return err
+	}
+	if started {
+		fmt.Fprintln(out, "extension daemon started:", st.Socket)
+	}
+	return nil
 }

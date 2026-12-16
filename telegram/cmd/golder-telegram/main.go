@@ -69,7 +69,15 @@ func run(args []string, out, errOut io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
-	state, err := tgcli.OpenState(*stateDir)
+	statePath := *stateDir
+	if statePath == "" && command != "mcp" && command != "print-config" {
+		if shared, ok, err := tgcli.SharedStateDir(); err != nil {
+			return err
+		} else if ok {
+			statePath = shared
+		}
+	}
+	state, err := tgcli.OpenState(statePath)
 	if err != nil {
 		return err
 	}
@@ -130,7 +138,7 @@ state_dir = true
 		if err != nil {
 			return err
 		}
-		if _, err := tgcli.EnsureRunning(ctx, state, exe); err != nil {
+		if _, err := tgcli.EnsureRunning(ctx, state, exe, stateArgs(state.Dir)...); err != nil {
 			return err
 		}
 		return tgcli.RunUI(ctx, state, os.Stdin, out)
@@ -155,4 +163,8 @@ func usage(out io.Writer) {
   golder-telegram print-config  print a Golder [mcp.servers.telegram] table
 
 Environment: GOLDER_TELEGRAM_API_ID, GOLDER_TELEGRAM_API_HASH (from my.telegram.org)`)
+}
+
+func stateArgs(dir string) []string {
+	return []string{"--state", dir}
 }

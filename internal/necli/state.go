@@ -2,6 +2,7 @@ package necli
 
 import (
 	"github.com/getan/golder-extras/internal/daemon"
+	"github.com/getan/golder-extras/internal/extstate"
 )
 
 // State is the private on-disk location of this instance.
@@ -18,4 +19,9 @@ var StateOptions = daemon.Options{
 // OpenState resolves the state directory.
 func OpenState(dir string) (State, error) {
 	return daemon.Open(dir, StateOptions)
+}
+
+// SharedStateDir reports the state the MCP extension uses after connect.
+func SharedStateDir() (string, bool, error) {
+	return extstate.SharedStateDir("netease", StateOptions.DefaultDir)
 }

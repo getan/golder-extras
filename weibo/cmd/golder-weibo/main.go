@@ -81,7 +81,15 @@ func run(args []string, out, errOut io.Writer) error {
 		fmt.Fprintln(out, "golder-weibo "+wbcli.Version)
 		return nil
 	}
-	state, err := wbcli.OpenState(*stateDir)
+	statePath := *stateDir
+	if statePath == "" && command != "connect" && command != "mcp" && command != "print-config" {
+		if shared, ok, err := wbcli.SharedStateDir(); err != nil {
+			return err
+		} else if ok {
+			statePath = shared
+		}
+	}
+	state, err := wbcli.OpenState(statePath)
 	if err != nil {
 		return err
 	}
@@ -163,7 +171,7 @@ state_dir = true
 		if err != nil {
 			return err
 		}
-		started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(*stateDir)...)
+		started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(state.Dir)...)
 		if err != nil {
 			return err
 		}
@@ -248,7 +256,7 @@ func saveSession(ctx context.Context, state wbcli.State, cookie string, out io.W
 	}
 	var st wbcli.Status
 	if err := wbcli.CallOnce(ctx, state, "set_cookie", cookieArg{Cookie: cookie}, &st); err != nil {
-		if _, err := daemon.EnsureRunning(ctx, state, exe); err != nil {
+		if _, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(state.Dir)...); err != nil {
 			return err
 		}
 		if err := wbcli.CallOnce(ctx, state, "set_cookie", cookieArg{Cookie: cookie}, &st); err != nil {

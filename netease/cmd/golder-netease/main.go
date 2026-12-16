@@ -72,7 +72,15 @@ func run(args []string, out, errOut io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
-	state, err := necli.OpenState(*stateDir)
+	statePath := *stateDir
+	if statePath == "" && command != "connect" && command != "mcp" && command != "print-config" {
+		if shared, ok, err := necli.SharedStateDir(); err != nil {
+			return err
+		} else if ok {
+			statePath = shared
+		}
+	}
+	state, err := necli.OpenState(statePath)
 	if err != nil {
 		return err
 	}
@@ -115,7 +123,7 @@ func run(args []string, out, errOut io.Writer) error {
 		if err != nil {
 			return err
 		}
-		started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(*stateDir)...)
+		started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(state.Dir)...)
 		if err != nil {
 			return err
 		}

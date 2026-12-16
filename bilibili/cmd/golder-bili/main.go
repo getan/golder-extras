@@ -75,7 +75,15 @@ func run(args []string, out, errOut io.Writer) error {
 		fmt.Fprintln(out, "golder-bili "+bcli.Version)
 		return nil
 	}
-	state, err := bcli.OpenState(*stateDir)
+	statePath := *stateDir
+	if statePath == "" && command != "connect" && command != "mcp" && command != "print-config" {
+		if shared, ok, err := bcli.SharedStateDir(); err != nil {
+			return err
+		} else if ok {
+			statePath = shared
+		}
+	}
+	state, err := bcli.OpenState(statePath)
 	if err != nil {
 		return err
 	}
@@ -236,7 +244,7 @@ state_dir = true
 		if err != nil {
 			return err
 		}
-		started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(*stateDir)...)
+		started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(state.Dir)...)
 		if err != nil {
 			return err
 		}
@@ -332,7 +340,7 @@ func login(ctx context.Context, state bcli.State, out io.Writer, paste string) e
 	}
 	// The daemon owns the jar; login hands the cookie to it so the running
 	// client picks the session up without a restart.
-	started, err := daemon.EnsureRunning(ctx, state, exe)
+	started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(state.Dir)...)
 	if err != nil {
 		return err
 	}

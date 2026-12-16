@@ -15,6 +15,6 @@ func StartBackground(state State, exe string, _ string) (int, error) {
 func StopDaemon(state State) error { return daemon.Stop(state.State) }
 
 // EnsureRunning starts the daemon if needed and reports whether it did.
-func EnsureRunning(ctx context.Context, state State, exe string) (bool, error) {
-	return daemon.EnsureRunning(ctx, state.State, exe)
+func EnsureRunning(ctx context.Context, state State, exe string, extraArgs ...string) (bool, error) {
+	return daemon.EnsureRunning(ctx, state.State, exe, extraArgs...)
 }

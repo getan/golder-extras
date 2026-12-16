@@ -39,12 +39,19 @@ func TestConnectStepsKeepsOlderGoldersWorking(t *testing.T) {
 	}
 }
 
-// TestConnectStepsForwardsNonDefaultStateDir pins that an explicit state
-// directory still reaches the adapter, which needs it to find the same daemon.
-func TestConnectStepsForwardsNonDefaultStateDir(t *testing.T) {
+// TestConnectStepsKeepsPersistentAdapterInsideExtensionHome: with --state-dir
+// the adapter must use its private HOME; forwarding the user's custom state
+// path would be denied by the extension sandbox. The cookie is seeded instead.
+func TestConnectStepsKeepsPersistentAdapterInsideExtensionHome(t *testing.T) {
 	add := strings.Join(connectSteps("/opt/bin/golder-netease", "/tmp/player-state", true)[1], " ")
+	if strings.Contains(add, "--state /tmp/player-state") {
+		t.Fatalf("persistent adapter was pointed at the user state: %s", add)
+	}
+	// Without a persistent HOME there is no sandbox path to protect, so an
+	// explicit non-default directory still reaches the adapter.
+	add = strings.Join(connectSteps("/opt/bin/golder-netease", "/tmp/player-state", false)[1], " ")
 	if !strings.Contains(add, "--state /tmp/player-state") {
-		t.Fatalf("adapter lost its state directory: %s", add)
+		t.Fatalf("non-persistent adapter lost its state directory: %s", add)
 	}
 	// A default state directory is implied by HOME and must not be repeated.
 	home, err := os.UserHomeDir()

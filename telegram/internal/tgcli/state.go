@@ -1,6 +1,9 @@
 package tgcli
 
-import "github.com/getan/golder-extras/internal/daemon"
+import (
+	"github.com/getan/golder-extras/internal/daemon"
+	"github.com/getan/golder-extras/internal/extstate"
+)
 
 // State is the private on-disk location of one Telegram instance. The directory
 // rules, socket and pid names, and credential layout come from the shared
@@ -28,4 +31,9 @@ func OpenState(dir string) (State, error) {
 		return State{}, err
 	}
 	return State{State: s}, nil
+}
+
+// SharedStateDir reports the state the MCP extension uses after connect.
+func SharedStateDir() (string, bool, error) {
+	return extstate.SharedStateDir("telegram", stateOptions.DefaultDir)
 }

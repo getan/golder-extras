@@ -101,7 +101,15 @@ func run(args []string, out, errOut io.Writer) error {
 		fmt.Fprintln(out, "golder-xueqiu "+xqcli.Version)
 		return nil
 	}
-	state, err := xqcli.OpenState(*stateDir)
+	statePath := *stateDir
+	if statePath == "" && command != "connect" && command != "mcp" && command != "print-config" {
+		if shared, ok, err := xqcli.SharedStateDir(); err != nil {
+			return err
+		} else if ok {
+			statePath = shared
+		}
+	}
+	state, err := xqcli.OpenState(statePath)
 	if err != nil {
 		return err
 	}
@@ -222,7 +230,7 @@ state_dir = true
 		if err != nil {
 			return err
 		}
-		started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(*stateDir)...)
+		started, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(state.Dir)...)
 		if err != nil {
 			return err
 		}
@@ -332,7 +340,7 @@ func saveSession(ctx context.Context, state xqcli.State, cookie string, out io.W
 		fmt.Fprintf(out, "signed in (user %s)\n", st.UserID)
 		return nil
 	}
-	if _, err := daemon.EnsureRunning(ctx, state, exe); err != nil {
+	if _, err := daemon.EnsureRunning(ctx, state, exe, stateArgs(state.Dir)...); err != nil {
 		return err
 	}
 	if err := xqcli.CallOnce(ctx, state, "set_cookie",
