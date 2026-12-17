@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/getan/golder-extras/internal/browserpane"
 	"github.com/getan/golder-extras/internal/daemon"
 	"github.com/getan/golder-extras/internal/feishucli"
 )
@@ -212,6 +214,18 @@ func run(args []string, out, errOut io.Writer) error {
 	}
 }
 
+var (
+	loginPollInterval  = 2 * time.Second
+	feishuLoginTimeout = 10 * time.Minute
+)
+
+// loginPane is the subset of a browserpane.Session used by interactive login.
+type loginPane interface {
+	Eval(ctx context.Context, script string) (json.RawMessage, error)
+	Cookies(ctx context.Context) ([]browserpane.Cookie, error)
+	Close(ctx context.Context) error
+}
+
 func login(ctx context.Context, state feishucli.State, out io.Writer, rawURL string) error {
 	if rawURL = strings.TrimSpace(rawURL); rawURL != "" {
 		if err := feishucli.SaveMessengerURL(state, rawURL); err != nil {
@@ -219,7 +233,8 @@ func login(ctx context.Context, state feishucli.State, out io.Writer, rawURL str
 		}
 		fmt.Fprintln(out, "messenger URL saved to the state directory")
 	}
-	if feishucli.MessengerURL(state) == "" {
+	messengerURL := feishucli.MessengerURL(state)
+	if messengerURL == "" {
 		return fmt.Errorf("no messenger URL configured: run `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` or set GOLDER_FEISHU_URL")
 	}
 	exe, err := os.Executable()
@@ -241,18 +256,129 @@ func login(ctx context.Context, state feishucli.State, out io.Writer, rawURL str
 		fmt.Fprintln(out, "已登录飞书。")
 		return nil
 	}
+	if browserpane.Available() {
+		handled, err := loginInPane(ctx, out, messengerURL,
+			func(ctx context.Context, url string) (loginPane, error) {
+				sess, err := browserpane.Open(ctx, browserpane.Options{URL: url, Name: "feishu-login"})
+				if err != nil {
+					return nil, err
+				}
+				return sess, nil
+			},
+			func(ctx context.Context, cookies []browserpane.Cookie) (feishucli.Status, error) {
+				return syncFeishuCookies(ctx, state, cookies)
+			})
+		if handled {
+			return err
+		}
+	}
+	return chromeLogin(ctx, state, out)
+}
+
+// loginInPane opens a visible browser pane, waits for the messenger login to
+// complete, exchanges the pane cookies for a session in the daemon's browser
+// and closes the pane. handled is false when the pane could not be opened and
+// the caller should fall back to the daemon's standalone Chrome window.
+func loginInPane(
+	ctx context.Context,
+	out io.Writer,
+	messengerURL string,
+	open func(context.Context, string) (loginPane, error),
+	syncCookies func(context.Context, []browserpane.Cookie) (feishucli.Status, error),
+) (bool, error) {
+	pane, err := open(ctx, messengerURL)
+	if err != nil {
+		if ctx.Err() != nil {
+			return true, nil
+		}
+		fmt.Fprintf(out, "无法打开浏览器面板（%v），改用独立 Chrome 窗口。\n", err)
+		return false, nil
+	}
+	defer func() {
+		if closeErr := pane.Close(context.Background()); closeErr != nil {
+			fmt.Fprintf(out, "关闭浏览器面板时出错: %v\n", closeErr)
+		}
+	}()
+	fmt.Fprintln(out, "已在当前工作区打开飞书登录面板，请在面板内完成登录（扫码或账号密码）。")
+	fmt.Fprintln(out, "登录完成后会自动检测并同步会话；也可以随时按 Ctrl-C 关闭面板。")
+	deadline := time.Now().Add(feishuLoginTimeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return true, nil
+		case <-time.After(loginPollInterval):
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		logged, evalErr := feishucli.PaneLoggedIn(ctx, pane.Eval)
+		if evalErr != nil {
+			if ctx.Err() != nil {
+				return true, nil
+			}
+			continue
+		}
+		if !logged {
+			continue
+		}
+		cookies, cookiesErr := pane.Cookies(ctx)
+		if cookiesErr != nil {
+			if ctx.Err() != nil {
+				return true, nil
+			}
+			return true, fmt.Errorf("读取浏览器面板登录 cookie 失败: %w", cookiesErr)
+		}
+		if len(cookies) == 0 {
+			continue
+		}
+		if _, syncErr := syncCookies(ctx, cookies); syncErr != nil {
+			if ctx.Err() != nil {
+				return true, nil
+			}
+			return true, fmt.Errorf("同步飞书登录状态到后台浏览器失败: %w", syncErr)
+		}
+		fmt.Fprintln(out, "已检测到飞书登录状态。")
+		fmt.Fprintln(out, "登录会话已同步到后台浏览器。")
+		return true, nil
+	}
+	return true, fmt.Errorf("等待飞书登录超时（10 分钟）；请重新运行 golder-feishu login")
+}
+
+func syncFeishuCookies(ctx context.Context, state feishucli.State, cookies []browserpane.Cookie) (feishucli.Status, error) {
+	converted := make([]feishucli.BrowserCookie, 0, len(cookies))
+	for _, c := range cookies {
+		converted = append(converted, feishucli.BrowserCookie{
+			Name:     c.Name,
+			Value:    c.Value,
+			Domain:   c.Domain,
+			Path:     c.Path,
+			Expires:  c.Expires,
+			HTTPOnly: c.HTTPOnly,
+			Secure:   c.Secure,
+			Session:  c.Session,
+			SameSite: c.SameSite,
+		})
+	}
+	var st feishucli.Status
+	if err := feishucli.CallOnce(ctx, state, "import_cookies", map[string]any{"cookies": converted}, &st); err != nil {
+		return st, err
+	}
+	return st, nil
+}
+
+func chromeLogin(ctx context.Context, state feishucli.State, out io.Writer) error {
 	var opened feishucli.Status
 	if err := feishucli.CallOnce(ctx, state, "login", nil, &opened); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "浏览器已打开飞书登录页，请在弹出的 Chrome 窗口完成登录（扫码或账号密码）。")
 	fmt.Fprintln(out, "登录完成后会自动检测；也可以随时按 Ctrl-C 停止等待。")
-	deadline := time.Now().Add(10 * time.Minute)
+	deadline := time.Now().Add(feishuLoginTimeout)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(2 * time.Second):
+		case <-time.After(loginPollInterval):
 		}
 		var cur feishucli.Status
 		if err := feishucli.CallOnce(ctx, state, "status", nil, &cur); err != nil {

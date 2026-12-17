@@ -545,6 +545,44 @@ func (b *Browser) LoggedIn(ctx context.Context) (bool, error) {
 	return strings.TrimSpace(string(raw)) == `"true"`, nil
 }
 
+// paneLoginStateJS reads both the current URL and the messenger readiness
+// check in one page round-trip. It mirrors Browser.LoggedIn for browser pane
+// sessions driven through the kitty-browse control socket.
+const paneLoginStateJS = `({href: location.href, ready: ` + messengerReadyJS + `})`
+
+// PaneLoggedIn reports whether a browser pane's active tab is on a loaded
+// messenger view rather than the login or passport page. evalPane evaluates
+// JavaScript in the pane tab (for example (*browserpane.Session).Eval).
+func PaneLoggedIn(ctx context.Context, evalPane func(context.Context, string) (json.RawMessage, error)) (bool, error) {
+	raw, err := evalPane(ctx, paneLoginStateJS)
+	if err != nil {
+		return false, err
+	}
+	var state struct {
+		Href  string          `json:"href"`
+		Ready json.RawMessage `json:"ready"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return false, fmt.Errorf("decode browser pane login state: %w", err)
+	}
+	if isFeishuLoginPage(state.Href) {
+		return false, nil
+	}
+	return paneReadyFlag(state.Ready), nil
+}
+
+func paneReadyFlag(raw json.RawMessage) bool {
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return b
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.EqualFold(strings.TrimSpace(s), "true")
+	}
+	return false
+}
+
 // Login opens the configured messenger page in the owned browser window.
 // Feishu redirects to its login page when there is no session and loads the
 // messenger directly when the profile still has a valid session cookie.
@@ -558,6 +596,57 @@ func (b *Browser) Login(ctx context.Context) error {
 	}
 	b.activatePage(ctx)
 	return nil
+}
+
+// ImportCookies copies cookies exported from an interactive browser pane into
+// this browser's profile, then navigates to the messenger page so the SPA
+// reloads with the imported session.
+func (b *Browser) ImportCookies(ctx context.Context, cookies []BrowserCookie) error {
+	if len(cookies) == 0 {
+		return errors.New("no cookies to import")
+	}
+	target, err := requireMessengerURL(b.state)
+	if err != nil {
+		return err
+	}
+	params := make([]map[string]any, 0, len(cookies))
+	for _, c := range cookies {
+		name := strings.TrimSpace(c.Name)
+		domain := strings.TrimSpace(c.Domain)
+		if name == "" || domain == "" {
+			continue
+		}
+		path := strings.TrimSpace(c.Path)
+		if path == "" {
+			path = "/"
+		}
+		cookie := map[string]any{
+			"name":     name,
+			"value":    c.Value,
+			"domain":   domain,
+			"path":     path,
+			"secure":   c.Secure,
+			"httpOnly": c.HTTPOnly,
+		}
+		if c.SameSite != "" {
+			cookie["sameSite"] = c.SameSite
+		}
+		if !c.Session && c.Expires > 0 {
+			cookie["expires"] = c.Expires
+		}
+		params = append(params, cookie)
+	}
+	if len(params) == 0 {
+		return errors.New("no valid cookies to import")
+	}
+	if err := b.ensurePage(ctx); err != nil {
+		return err
+	}
+	if err := b.ws.call(ctx, b.sessionID, "Network.setCookies",
+		map[string]any{"cookies": params}, nil); err != nil {
+		return fmt.Errorf("set imported cookies: %w", err)
+	}
+	return b.navigate(ctx, target)
 }
 
 // Open navigates the tab to another Feishu page.
@@ -627,6 +716,10 @@ func dialCDP(ctx context.Context, target string) (*cdpConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newCDPConn(conn), nil
+}
+
+func newCDPConn(conn *websocket.Conn) *cdpConn {
 	conn.SetReadLimit(64 << 20)
 	c := &cdpConn{
 		conn:    conn,
@@ -634,7 +727,7 @@ func dialCDP(ctx context.Context, target string) (*cdpConn, error) {
 		closed:  make(chan struct{}),
 	}
 	go c.readLoop()
-	return c, nil
+	return c
 }
 
 func (c *cdpConn) readLoop() {

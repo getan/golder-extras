@@ -272,6 +272,34 @@ func (s *Service) Login(ctx context.Context) (Status, error) {
 	return s.Status(ctx), nil
 }
 
+// ImportCookies copies cookies exported from an interactive browser pane into
+// the owned Chrome profile, reloads the messenger page and verifies the session.
+func (s *Service) ImportCookies(ctx context.Context, cookies []BrowserCookie) (Status, error) {
+	if _, err := requireMessengerURL(s.state); err != nil {
+		return s.Status(ctx), err
+	}
+	if len(cookies) == 0 {
+		return s.Status(ctx), fmt.Errorf("no cookies to import")
+	}
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
+	}
+	if err := b.ImportCookies(ctx, cookies); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), err
+	}
+	if err := s.requireLoggedIn(ctx, b); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), fmt.Errorf("verify imported Feishu session: %w", err)
+	}
+	return s.Status(ctx), nil
+}
+
 // Open navigates the tab to another Feishu page.
 func (s *Service) Open(ctx context.Context, target string) (Status, error) {
 	b, err := s.ensureBrowser(ctx)
