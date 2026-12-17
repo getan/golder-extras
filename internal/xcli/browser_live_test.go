@@ -1,0 +1,38 @@
+package xcli
+
+import (
+	"context"
+	"os"
+	"testing"
+)
+
+// TestBrowserLiveSmoke launches a real Chromium-family browser and checks the
+// CDP handshake and cookie query. It is opt-in because it opens a window.
+func TestBrowserLiveSmoke(t *testing.T) {
+	if os.Getenv("GOLDER_X_LIVE") != "1" {
+		t.Skip("set GOLDER_X_LIVE=1 to launch a real browser")
+	}
+	dir, err := os.MkdirTemp("", "gx-live-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	state, err := OpenState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewBrowser(context.Background(), state, func(format string, a ...any) {
+		t.Logf(format, a...)
+	})
+	if err != nil {
+		t.Fatalf("NewBrowser: %v", err)
+	}
+	defer b.Close()
+	logged, err := b.LoggedIn(context.Background())
+	if err != nil {
+		t.Fatalf("LoggedIn: %v", err)
+	}
+	if logged {
+		t.Fatal("a fresh browser profile must not be logged in")
+	}
+}

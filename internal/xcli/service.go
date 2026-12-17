@@ -1,0 +1,158 @@
+package xcli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Service owns the browser and answers the daemon's RPC methods.
+type Service struct {
+	state   State
+	logf    func(string, ...any)
+	browser *Browser
+
+	browserErr string
+	lastPosts  int
+	lastFetch  time.Time
+}
+
+// NewService wires one X daemon. The browser starts lazily on login or home,
+// so a daemon that is only answering status runs no Chrome window.
+func NewService(state State, logf func(string, ...any)) *Service {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &Service{state: state, logf: logf}
+}
+
+func (s *Service) profilePath() string {
+	if s.browser != nil {
+		return s.browser.Profile()
+	}
+	return filepath.Join(s.state.Dir, "chrome-profile")
+}
+
+// Status reports the local session and browser state without starting Chrome.
+func (s *Service) Status(ctx context.Context) Status {
+	st := Status{
+		Profile:   s.profilePath(),
+		PostCount: s.lastPosts,
+	}
+	if !s.lastFetch.IsZero() {
+		st.LastFetched = s.lastFetch.Format(time.RFC3339)
+	}
+	if s.browser == nil {
+		st.Message = "browser not started; run `golder-x login`"
+		if s.browserErr != "" {
+			st.BrowserErr = s.browserErr
+		}
+		return st
+	}
+	st.Browser = true
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	logged, err := s.browser.LoggedIn(cctx)
+	if err != nil {
+		st.BrowserErr = err.Error()
+		st.Message = "browser connection error"
+		return st
+	}
+	st.LoggedIn = logged
+	if logged {
+		st.Message = "logged in"
+	} else {
+		st.Message = "not logged in; run `golder-x login`"
+	}
+	return st
+}
+
+func (s *Service) ensureBrowser(ctx context.Context) (*Browser, error) {
+	if s.browser != nil {
+		return s.browser, nil
+	}
+	b, err := NewBrowser(ctx, s.state, s.logf)
+	if err != nil {
+		s.browserErr = err.Error()
+		return nil, fmt.Errorf("start the X browser: %w", err)
+	}
+	s.browser = b
+	s.browserErr = ""
+	return b, nil
+}
+
+func (s *Service) dropBrowser() {
+	if s.browser != nil {
+		_ = s.browser.Close()
+	}
+	s.browser = nil
+}
+
+// Home captures the For You timeline from the logged-in browser.
+func (s *Service) Home(ctx context.Context, limit int) (HomeResult, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return HomeResult{}, err
+	}
+	posts, err := b.FetchHome(ctx, limit)
+	if err != nil {
+		if !errors.Is(err, ErrLoginRequired) {
+			if isConnectionError(err) {
+				s.dropBrowser()
+			}
+		}
+		return HomeResult{}, err
+	}
+	s.lastPosts = len(posts)
+	s.lastFetch = time.Now()
+	return HomeResult{Posts: posts, Tab: "for-you", FetchedAt: s.lastFetch}, nil
+}
+
+// Login opens x.com/login in the owned Chrome window. The caller polls Status
+// until the person completes the login (including 2FA).
+func (s *Service) Login(ctx context.Context) (Status, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
+	}
+	if err := b.Login(ctx); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), err
+	}
+	return s.Status(ctx), nil
+}
+
+// Open navigates the timeline tab to one X post URL.
+func (s *Service) Open(ctx context.Context, url string) (Status, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	if err := b.Open(ctx, url); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), err
+	}
+	return s.Status(ctx), nil
+}
+
+// Close stops the browser owned by the daemon.
+func (s *Service) Close() {
+	s.dropBrowser()
+}
+
+func isConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return strings.Contains(text, "CDP connection closed") ||
+		strings.Contains(text, "browser is not running") ||
+		strings.Contains(text, "connect to Chrome CDP")
+}
