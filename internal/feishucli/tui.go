@@ -159,6 +159,8 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		_, rightW := paneWidths(m.width)
+		m.input.Width = maxInt(rightW-6, 8)
 		return m, nil
 	case tuiStatusMsg:
 		m.status = msg.st
@@ -314,10 +316,13 @@ func (m *TUI) clamp() {
 }
 
 var (
-	styleTitle  = lipgloss.NewStyle().Bold(true)
-	styleActive = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	styleDim    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-	styleErr    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	styleTitle     = lipgloss.NewStyle().Bold(true)
+	styleActive    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	styleOpened    = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
+	stylePaneTitle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
+	styleSender    = lipgloss.NewStyle().Bold(true)
+	styleDim       = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	styleErr       = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 )
 
 func (m *TUI) View() string {
@@ -332,79 +337,245 @@ func (m *TUI) View() string {
 	if m.loading {
 		session += " · 加载中…"
 	}
-	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("飞书"),
-		styleDim.Render(session), styleDim.Render("j/k 会话 · enter 打开 · i 发消息 · r 刷新 · l 登录 · q 退出"))
-
-	chatRows := 6
-	if m.height > 0 && m.height-5 < chatRows {
-		chatRows = m.height - 5
+	head := "飞书  " + session
+	if len(m.chats) > 0 {
+		head += fmt.Sprintf(" · %d 个会话", len(m.chats))
 	}
-	if chatRows < 1 {
-		chatRows = 1
+	headStyled := styleTitle.Render("飞书") + "  " + styleDim.Render(session)
+	if len(m.chats) > 0 {
+		headStyled += styleDim.Render(fmt.Sprintf(" · %d 个会话", len(m.chats)))
 	}
-	start := 0
-	if m.cursor >= chatRows {
-		start = m.cursor - chatRows + 1
-	}
-	for row := 0; row < chatRows; row++ {
-		i := start + row
-		if i >= len(m.chats) {
-			b.WriteString(styleDim.Render("  （无会话）") + "\n")
-			continue
-		}
-		c := m.chats[i]
-		line := fmt.Sprintf("%s  %s", c.Name, c.Preview)
-		if c.Unread > 0 {
-			line = fmt.Sprintf("[%d] %s", c.Unread, line)
-		}
-		line = clipDisplay(line, maxInt(m.width-4, 10))
-		if i == m.cursor {
-			b.WriteString(styleActive.Render("› "+line) + "\n")
-		} else {
-			b.WriteString("  " + line + "\n")
-		}
-	}
-	b.WriteString(styleDim.Render(strings.Repeat("─", maxInt(m.width, 10))) + "\n")
-
-	used := 2 + chatRows
-	composeRows := 0
-	if m.composing {
-		composeRows = 1
-	}
-	msgRows := m.height - used - composeRows - 1
-	if msgRows < 1 {
-		msgRows = 1
-	}
-	if len(m.messages) == 0 {
-		b.WriteString(styleDim.Render("  （选择一个会话并按 enter 查看消息）") + "\n")
+	hint := "j/k 选择 · Enter 打开 · i 发送 · r 刷新 · l 登录 · q 退出"
+	if lipgloss.Width(headStyled)+2+lipgloss.Width(hint) <= m.width {
+		pad := m.width - lipgloss.Width(headStyled) - lipgloss.Width(hint)
+		b.WriteString(headStyled + strings.Repeat(" ", maxInt(pad, 2)) + styleDim.Render(hint) + "\n")
 	} else {
-		startMsg := 0
-		if len(m.messages) > msgRows {
-			startMsg = len(m.messages) - msgRows
-		}
-		for _, msg := range m.messages[startMsg:] {
-			who := msg.Sender
-			if who == "" {
-				who = "?"
-			}
-			line := fmt.Sprintf("%s: %s", who, strings.ReplaceAll(msg.Text, "\n", " "))
-			b.WriteString("  " + clipDisplay(line, maxInt(m.width-2, 10)) + "\n")
-		}
+		b.WriteString(clipDisplay(head, m.width) + "\n")
 	}
+
+	bodyH := maxInt(m.height-2, 1)
+	leftW, rightW := paneWidths(m.width)
+	bodyRows := make([]string, 0, bodyH)
+
+	leftHeader := "会话"
+	if len(m.chats) > 0 {
+		leftHeader = fmt.Sprintf("会话 · %d", len(m.chats))
+	}
+	leftHeaderCell := padDisplay(stylePaneTitle.Render(clipDisplay(leftHeader, leftW)), leftW)
+	rightHeader := "消息"
+	switch {
+	case m.active >= 0 && m.active < len(m.chats):
+		rightHeader = "消息 · " + m.chats[m.active].Name
+	case m.loading:
+		rightHeader = "消息 · 加载中…"
+	}
+	rightHeaderCell := padDisplay(stylePaneTitle.Render(clipDisplay(rightHeader, rightW)), rightW)
+	bodyRows = append(bodyRows, leftHeaderCell+styleDim.Render("│")+rightHeaderCell)
+
+	contentH := bodyH - 1
+	if contentH < 0 {
+		contentH = 0
+	}
+	composerRow, msgRows := -1, contentH
 	if m.composing {
-		b.WriteString(m.input.View() + "  (Enter 发送 · Esc 取消)\n")
+		composerRow = contentH - 1
+		msgRows = contentH - 1
+		if msgRows < 0 {
+			msgRows = 0
+		}
 	}
-	status := "等待操作"
+
+	var msgLines []string
+	switch {
+	case len(m.messages) > 0:
+		msgLines = m.messageLines(rightW)
+	case m.loading:
+		msgLines = []string{styleDim.Render(clipDisplay("  正在加载消息…", rightW))}
+	default:
+		msgLines = []string{styleDim.Render(clipDisplay("  选择左侧会话，按 Enter 查看消息", rightW))}
+	}
+	if len(msgLines) > msgRows {
+		msgLines = msgLines[len(msgLines)-msgRows:]
+	}
+
+	listStart := 0
+	if len(m.chats) > 0 && m.cursor >= contentH {
+		listStart = m.cursor - contentH + 1
+	}
+	for r := 0; r < contentH; r++ {
+		var leftCell string
+		i := listStart + r
+		switch {
+		case len(m.chats) == 0:
+			if r == 0 {
+				leftCell = padDisplay(styleDim.Render(clipDisplay("  暂无会话", leftW)), leftW)
+			} else {
+				leftCell = strings.Repeat(" ", leftW)
+			}
+		case i >= len(m.chats):
+			leftCell = strings.Repeat(" ", leftW)
+		default:
+			leftCell = m.chatCell(i, leftW)
+		}
+
+		var rightCell string
+		switch {
+		case r == composerRow:
+			rightCell = m.composerCell(rightW)
+		case r < len(msgLines) && msgLines[r] != "":
+			rightCell = padDisplay(msgLines[r], rightW)
+		default:
+			rightCell = strings.Repeat(" ", rightW)
+		}
+		bodyRows = append(bodyRows, leftCell+styleDim.Render("│")+rightCell)
+	}
+	for _, row := range bodyRows {
+		b.WriteString(row + "\n")
+	}
+	b.WriteString(m.statusLine())
+	return padToHeight(b.String(), m.height)
+}
+
+func (m *TUI) chatCell(i, width int) string {
+	c := m.chats[i]
+	prefix := "  "
+	switch {
+	case i == m.cursor:
+		prefix = "› "
+	case i == m.active:
+		prefix = "• "
+	}
+	line := c.Name
+	if c.Unread > 0 {
+		line += fmt.Sprintf(" [%d]", c.Unread)
+	}
+	if c.Preview != "" {
+		if room := width - lipgloss.Width(prefix) - lipgloss.Width(line) - 2; room > 4 {
+			line += "  " + clipDisplay(c.Preview, room)
+		}
+	}
+	raw := clipDisplay(prefix+line, width)
+	switch {
+	case i == m.cursor:
+		return padDisplay(styleActive.Render(raw), width)
+	case i == m.active:
+		return padDisplay(styleOpened.Render(raw), width)
+	default:
+		return padDisplay(raw, width)
+	}
+}
+
+func (m *TUI) messageLines(width int) []string {
+	inner := maxInt(width-2, 4)
+	var lines []string
+	for i, msg := range m.messages {
+		who := msg.Sender
+		if who == "" {
+			who = "?"
+		}
+		head := who
+		if msg.Time != "" {
+			head += "  " + msg.Time
+		}
+		lines = append(lines, styleSender.Render(clipDisplay(head, width)))
+		for _, l := range wrapDisplay(strings.TrimSpace(msg.Text), inner) {
+			lines = append(lines, "  "+l)
+		}
+		if i < len(m.messages)-1 {
+			lines = append(lines, "")
+		}
+	}
+	return lines
+}
+
+func (m *TUI) composerCell(width int) string {
+	v := m.input.View()
+	hint := "  (Enter 发送 · Esc 取消)"
+	if lipgloss.Width(v)+lipgloss.Width(hint) <= width {
+		v += styleDim.Render(hint)
+	}
+	if lipgloss.Width(v) > width {
+		v = clipDisplay(fmt.Sprintf("✎ %s", m.input.Value()), width)
+	}
+	return padDisplay(v, width)
+}
+
+func (m *TUI) statusLine() string {
+	text := "等待操作"
 	if m.msg != "" {
-		status = m.msg
+		text = m.msg
 	}
 	if m.err != nil {
-		status = styleErr.Render("错误: " + m.err.Error())
-	} else if m.status.Message != "" {
-		status = m.status.Message + " · " + status
+		return styleErr.Render(clipDisplay("错误: "+m.err.Error(), maxInt(m.width, 10)))
 	}
-	b.WriteString(clipDisplay(status, maxInt(m.width, 10)))
-	return padToHeight(b.String(), m.height)
+	if m.status.Message != "" {
+		text = m.status.Message + " · " + text
+	}
+	return clipDisplay(text, maxInt(m.width, 10))
+}
+
+// paneWidths splits the terminal into a conversation list on the left, a
+// one-column divider, and the conversation messages on the right.
+func paneWidths(total int) (int, int) {
+	if total < 20 {
+		left := maxInt(total/3, 1)
+		return left, maxInt(total-left-1, 1)
+	}
+	left := total / 4
+	if left < 20 {
+		left = 20
+	}
+	if left > 36 {
+		left = 36
+	}
+	if left > total-14 {
+		left = maxInt(10, total/2-1)
+	}
+	return left, total - left - 1
+}
+
+// padDisplay right-pads a single-line cell to n display columns. The cell may
+// contain ANSI styling; lipgloss.Width ignores escape sequences.
+func padDisplay(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	w := lipgloss.Width(s)
+	if w >= n {
+		return s
+	}
+	return s + strings.Repeat(" ", n-w)
+}
+
+// wrapDisplay wraps a message body to n display columns, preserving explicit
+// line breaks and double-width characters.
+func wrapDisplay(s string, n int) []string {
+	if n < 1 {
+		n = 1
+	}
+	var out []string
+	for _, para := range strings.Split(s, "\n") {
+		if para == "" {
+			out = append(out, "")
+			continue
+		}
+		var line strings.Builder
+		w := 0
+		for _, r := range para {
+			rw := lipgloss.Width(string(r))
+			if w+rw > n && line.Len() > 0 {
+				out = append(out, line.String())
+				line.Reset()
+				w = 0
+			}
+			line.WriteRune(r)
+			w += rw
+		}
+		if line.Len() > 0 {
+			out = append(out, line.String())
+		}
+	}
+	return out
 }
 
 func clipDisplay(s string, n int) string {

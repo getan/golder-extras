@@ -323,8 +323,9 @@ func (b *Browser) existingPageTarget(ctx context.Context) string {
 	return reusablePageTarget(listed.TargetInfos)
 }
 
-// activatePage brings the controlled tab and its window to the front so the
-// person sees the page the daemon opened or reused.
+// activatePage brings the controlled tab and its window to the front. It is
+// reserved for explicit interactive login (QR code / password); routine chat
+// reading and sending runs in the background and must not wake the browser.
 func (b *Browser) activatePage(ctx context.Context) {
 	if b.ws == nil || b.sessionID == "" {
 		return
@@ -367,7 +368,6 @@ func (b *Browser) ensurePage(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", method, err)
 		}
 	}
-	b.activatePage(ctx)
 	return nil
 }
 
@@ -375,7 +375,6 @@ func (b *Browser) navigate(ctx context.Context, target string) error {
 	if err := b.ensurePage(ctx); err != nil {
 		return err
 	}
-	b.activatePage(ctx)
 	if err := b.ws.call(ctx, b.sessionID, "Page.navigate", map[string]any{"url": target}, nil); err != nil {
 		return fmt.Errorf("navigate %s: %w", target, err)
 	}
@@ -554,7 +553,11 @@ func (b *Browser) Login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return b.navigate(ctx, target)
+	if err := b.navigate(ctx, target); err != nil {
+		return err
+	}
+	b.activatePage(ctx)
+	return nil
 }
 
 // Open navigates the tab to another Feishu page.

@@ -455,7 +455,6 @@ func (b *Browser) clickChat(ctx context.Context, chatIndex int) error {
 	if err := b.ensurePage(ctx); err != nil {
 		return err
 	}
-	b.activatePage(ctx)
 	raw, err := b.eval(ctx, chatPointJS(chatIndex))
 	if err != nil {
 		return err
