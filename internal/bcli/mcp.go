@@ -3,6 +3,8 @@ package bcli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"github.com/getan/golder-extras/internal/bapi"
 	"github.com/getan/golder-extras/internal/mcpsrv"
@@ -161,8 +163,8 @@ func NewMCPServer(state State) *mcpsrv.Server {
 			if err := mcpsrv.Decode(raw, &p); err != nil {
 				return nil, err
 			}
-			if err := mcpsrv.RequireString("text", p.Text); err != nil {
-				return nil, err
+			if strings.TrimSpace(p.Text) == "" && len(p.Media) == 0 {
+				return nil, fmt.Errorf("text or media is required")
 			}
 			return rawCall(ctx, call, "post", p)
 		})
@@ -188,7 +190,7 @@ const bvidSchema = `{"type":"object","properties":{"bvid":{"type":"string","patt
 const seekSchema = `{"type":"object","properties":{"seconds":{"type":"number","minimum":0}},"required":["seconds"],"additionalProperties":false}`
 
 const volumeSchema = `{"type":"object","properties":{"percent":{"type":"integer","minimum":0,"maximum":100}},"required":["percent"],"additionalProperties":false}`
-const biliPostSchema = `{"type":"object","properties":{"text":{"type":"string","minLength":1},"confirm_id":{"type":"string"}},"required":["text"],"additionalProperties":false}`
+const biliPostSchema = `{"type":"object","properties":{"text":{"type":"string"},"media":{"type":"array","items":{"type":"string"}},"confirm_id":{"type":"string"}},"additionalProperties":false}`
 
 // playedResult is what a play reports back. The resolution's signed URLs are
 // deliberately dropped: they are session-bound, expire, and would only cost the

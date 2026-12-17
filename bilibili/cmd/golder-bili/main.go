@@ -68,6 +68,7 @@ func run(args []string, out, errOut io.Writer) error {
 	cookie := fs.String("cookie", "", "for login: paste a browser cookie instead of scanning")
 	limit := fs.Int("limit", 0, "for popular/recommend/search: how many rows")
 	page := fs.String("page", "", "for play: which part (number or title)")
+	media := fs.String("media", "", "for post: comma-separated image files to attach")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(reorderFlags(rest)); err != nil {
 		return err
@@ -222,10 +223,11 @@ func run(args []string, out, errOut io.Writer) error {
 		return nil
 	case "post":
 		text := strings.TrimSpace(strings.Join(fs.Args(), " "))
-		if text == "" {
-			return fmt.Errorf("usage: golder-bili post <text>")
+		mediaPaths := splitMedia(*media)
+		if text == "" && len(mediaPaths) == 0 {
+			return fmt.Errorf("usage: golder-bili post <text> [-media a.jpg,b.png]")
 		}
-		return postText(ctx, state, out, text)
+		return postText(ctx, state, out, text, mediaPaths)
 	case "pending":
 		return showPending(ctx, state, out)
 	case "approve", "deny":
@@ -250,7 +252,7 @@ command = %q
 args = ["mcp"]
 allowed_tools = ["bili_status", "bili_popular", "bili_search", "bili_info", "bili_post",
   "bili_play", "bili_pause", "bili_resume", "bili_stop", "bili_seek", "bili_set_volume"]
-call_timeout = "60s"
+call_timeout = "180s"
 network = false
 state_dir = true
 `, exe)
@@ -438,9 +440,20 @@ func saveSession(ctx context.Context, state bcli.State, cookie string, out io.Wr
 	return nil
 }
 
-func postText(ctx context.Context, state bcli.State, out io.Writer, text string) error {
+func splitMedia(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func postText(ctx context.Context, state bcli.State, out io.Writer, text string, media []string) error {
 	var conf bcli.Confirmation
-	if err := bcli.CallOnce(ctx, state, "post", map[string]any{"text": text}, &conf); err != nil {
+	if err := bcli.CallOnce(ctx, state, "post",
+		map[string]any{"text": text, "media": media}, &conf); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "待确认发布：\n%s\n票据: %s\n", conf.Summary, conf.ID)
@@ -451,7 +464,7 @@ func postText(ctx context.Context, state bcli.State, out io.Writer, text string)
 	}
 	var posted bapi.DynamicPost
 	if err := bcli.CallOnce(ctx, state, "post",
-		map[string]any{"text": text, "confirm_id": conf.ID}, &posted); err != nil {
+		map[string]any{"text": text, "media": media, "confirm_id": conf.ID}, &posted); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "已发布动态: %s\n", posted.URL)
@@ -556,7 +569,7 @@ func usage(out io.Writer) {
   golder-bili seek <sec>    move to a position in the video
   golder-bili volume <0-100> set the player volume
   golder-bili halt          stop playback (the daemon stays up)
-  golder-bili post <text>   publish a plain-text 动态 (confirmed in this CLI)
+  golder-bili post <text> [-media a.jpg,b.png]  publish a 动态 (confirmed in this CLI)
   golder-bili pending       list pending confirmation tickets
   golder-bili approve <id>  approve a ticket returned by MCP bili_post
   golder-bili deny <id>     deny a ticket returned by MCP bili_post

@@ -111,13 +111,13 @@ func (s *Service) Home(ctx context.Context, limit int) (HomeResult, error) {
 	return HomeResult{Posts: posts, Tab: "for-you", FetchedAt: s.lastFetch}, nil
 }
 
-// Post publishes one plain-text post through the logged-in browser.
-func (s *Service) Post(ctx context.Context, text string) (Posted, error) {
+// Post publishes one post through the logged-in browser, with optional media.
+func (s *Service) Post(ctx context.Context, text string, media []string) (Posted, error) {
 	b, err := s.ensureBrowser(ctx)
 	if err != nil {
 		return Posted{}, err
 	}
-	posted, err := b.Post(ctx, text)
+	posted, err := b.Post(ctx, text, media)
 	if err != nil {
 		if isConnectionError(err) {
 			s.dropBrowser()

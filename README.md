@@ -197,10 +197,12 @@ and closes the player, and `doctor` reports the playback mode, mpv path, daemon
 version and last play error. A visitor session plays 480P; logging in raises
 the quality ceiling.
 
-`p` opens a plain-text 动态 composer in the TUI (Enter posts, Esc cancels);
-`golder-bilibili post <text>` does the same from the CLI. MCP exposes
-`bili_post`, which returns a confirmation ticket first; approve it with
+`p` opens a text 动态 composer in the TUI (Enter posts, Esc cancels);
+`golder-bilibili post <text> [-media a.jpg,b.png]` does the same from the CLI,
+attaching jpg/png/gif images (up to nine). MCP exposes `bili_post` with a
+`media` array; it returns a confirmation ticket first. Approve it with
 `golder-bilibili pending` / `approve <id>`, then call again with `confirm_id`.
+Bilibili video is a separate 投稿 upload flow, not a dynamic attachment.
 
 **X**
 
@@ -213,9 +215,10 @@ The daemon owns a dedicated browser profile (`chrome-profile/` under the state
 directory), captures `HomeTimeline` GraphQL responses while the real page
 scrolls, and renders the For You feed in the TUI. `r` refreshes, `l` reopens the
 login page, `enter` opens the selected post in the browser, and `j`/`k` move.
-`p` opens a plain-text post composer in the TUI (Enter posts, Esc cancels);
-`golder-x post <text>` posts from the CLI. MCP exposes `x_post`, which returns a
-confirmation ticket first; approve it with `golder-x pending` / `approve <id>`,
+`p` opens a text composer in the TUI (Enter posts, Esc cancels);
+`golder-x post <text> [-media a.jpg,b.mp4]` posts from the CLI with local images
+or video. MCP exposes `x_post` with the same `media` array; it returns a
+confirmation ticket first. Approve it with `golder-x pending` / `approve <id>`,
 then call again with `confirm_id`. `GOLDER_X_CHROME` overrides the browser
 binary.
 

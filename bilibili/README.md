@@ -15,7 +15,25 @@ golder-bili play BV1GJ411x7h7  # resolve and play one video
 golder-bili login              # optional: scan a QR code
 golder-bili login -cookie      # optional: paste a browser cookie
 golder-bili connect            # register with Golder as mcp:bilibili
+golder-bili post "hello"       # publish a text dynamic
+golder-bili post "hello" -media a.jpg,b.png  # image dynamic (jpg/png/gif)
+golder-bili pending            # pending post confirmations
+golder-bili approve <id>       # approve a ticket returned by MCP bili_post
+golder-bili deny <id>          # deny it
 ```
+
+## Posting
+
+Text dynamics use `dynamic_svr/create` (`type=4`). Image dynamics upload each
+file to `x/dynamic/feed/draw/upload_bfs`, then publish through
+`x/dynamic/feed/create/dyn` with `scene=2` and up to nine `pics`. Bilibili
+video is a separate 投稿 upload/submission flow, not a dynamic attachment, so
+`-media` accepts jpg/jpeg/png/gif and rejects video with a clear error.
+
+`p` in the TUI opens a text composer. The CLI `post` is a direct human action,
+so it requests and consumes the confirmation ticket itself. MCP `bili_post`
+returns the ticket first; list it with `pending` and approve with
+`approve <id>`, then call again with `confirm_id`.
 
 ## Playback
 
@@ -80,6 +98,7 @@ URL, and claiming success without it is the mistake the Weibo client made.
 | `bili_popular` | 综合热门 |
 | `bili_search` | keyword search |
 | `bili_info` | resolve one bvid without playing |
+| `bili_post` | publish a text/image dynamic (confirmation ticket) |
 | `bili_play` | resolve and play one bvid (optionally one part) |
 | `bili_pause` / `bili_resume` / `bili_stop` | transport |
 | `bili_seek` / `bili_set_volume` | position and volume |

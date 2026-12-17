@@ -232,7 +232,7 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			if err := daemon.DecodeParams(req, &p); err != nil {
 				return nil, err
 			}
-			res, err := postAction(ctx, confirm, svc.Post, p.Text, p.ConfirmID)
+			res, err := postAction(ctx, confirm, svc.Post, p.Text, p.Media, p.ConfirmID)
 			if err != nil {
 				logf("post: %v", err)
 			} else if posted, ok := res.(bapi.DynamicPost); ok {

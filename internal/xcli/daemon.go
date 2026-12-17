@@ -64,12 +64,12 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				return nil, err
 			}
 			text := strings.TrimSpace(p.Text)
-			if text == "" {
-				return nil, fmt.Errorf("text is required")
+			if text == "" && len(p.Media) == 0 {
+				return nil, fmt.Errorf("text or media is required")
 			}
-			target := daemon.TargetText(text)
+			target := daemon.TargetFiles(text, p.Media)
 			if p.ConfirmID == "" {
-				conf, err := confirm.Request("x_post", target, "post to X:\n"+text)
+				conf, err := confirm.Request("x_post", target, postSummary(text, p.Media))
 				if err != nil {
 					return nil, err
 				}
@@ -82,7 +82,7 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			if approved.Kind != "x_post" || approved.Target != target {
 				return nil, fmt.Errorf("confirmation %s was for a different post", p.ConfirmID)
 			}
-			posted, err := svc.Post(ctx, text)
+			posted, err := svc.Post(ctx, text, p.Media)
 			if err != nil {
 				logf("post: %v", err)
 				return nil, err
@@ -131,13 +131,22 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 }
 
 type postParams struct {
-	Text      string `json:"text"`
-	ConfirmID string `json:"confirm_id,omitempty"`
+	Text      string   `json:"text"`
+	Media     []string `json:"media,omitempty"`
+	ConfirmID string   `json:"confirm_id,omitempty"`
 }
 
 type confirmParams struct {
 	ID      string `json:"id"`
 	Approve bool   `json:"approve"`
+}
+
+func postSummary(text string, media []string) string {
+	summary := "post to X:\n" + text
+	if len(media) > 0 {
+		summary += "\nmedia:\n" + strings.Join(media, "\n")
+	}
+	return summary
 }
 
 // CallOnce dials the daemon, performs one call, and closes.

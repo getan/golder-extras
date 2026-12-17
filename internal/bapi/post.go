@@ -20,10 +20,10 @@ type DynamicPost struct {
 // PublishDynamic posts a plain-text dynamic (动态). It needs a signed-in
 // session and the bili_jct CSRF cookie; Bilibili's write endpoints reject a
 // visitor.
-func (c *Client) PublishDynamic(ctx context.Context, text string) (DynamicPost, error) {
+func (c *Client) PublishDynamic(ctx context.Context, text string, media []string) (DynamicPost, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
-		return DynamicPost{}, fmt.Errorf("bilibili: post text is empty")
+	if text == "" && len(media) == 0 {
+		return DynamicPost{}, fmt.Errorf("bilibili: post text or media is required")
 	}
 	if !c.HasSession() {
 		return DynamicPost{}, ErrLoginRequired
@@ -31,6 +31,9 @@ func (c *Client) PublishDynamic(ctx context.Context, text string) (DynamicPost, 
 	csrf := c.CSRFToken()
 	if csrf == "" {
 		return DynamicPost{}, fmt.Errorf("bilibili: bili_jct cookie is missing; run `golder-bilibili login` again")
+	}
+	if len(media) > 0 {
+		return c.publishMediaDynamic(ctx, text, media, csrf)
 	}
 	form := url.Values{
 		"dynamic_id":        {"0"},

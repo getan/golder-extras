@@ -59,6 +59,7 @@ func run(args []string, out, errOut io.Writer) error {
 	stateDir := fs.String("state", "", "private state directory (default: ~/.local/state/golder-x)")
 	version := fs.Bool("version", false, "print the version")
 	limit := fs.Int("limit", 0, "for home: how many posts (1-50, default 20)")
+	media := fs.String("media", "", "for post: comma-separated image/video files to attach")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(reorderFlags(rest)); err != nil {
 		return err
@@ -142,10 +143,11 @@ func run(args []string, out, errOut io.Writer) error {
 		return nil
 	case "post":
 		text := strings.TrimSpace(strings.Join(fs.Args(), " "))
-		if text == "" {
-			return fmt.Errorf("usage: golder-x post <text>")
+		mediaPaths := splitMedia(*media)
+		if text == "" && len(mediaPaths) == 0 {
+			return fmt.Errorf("usage: golder-x post <text> [-media file1,file2]")
 		}
-		return postText(ctx, state, out, text)
+		return postText(ctx, state, out, text, mediaPaths)
 	case "pending":
 		return showPending(ctx, state, out)
 	case "approve", "deny":
@@ -259,9 +261,20 @@ func stateArgs(dir string) []string {
 	return []string{"--state", dir}
 }
 
-func postText(ctx context.Context, state xcli.State, out io.Writer, text string) error {
+func splitMedia(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func postText(ctx context.Context, state xcli.State, out io.Writer, text string, media []string) error {
 	var conf xcli.Confirmation
-	if err := xcli.CallOnce(ctx, state, "post", map[string]any{"text": text}, &conf); err != nil {
+	if err := xcli.CallOnce(ctx, state, "post",
+		map[string]any{"text": text, "media": media}, &conf); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "待确认发布：\n%s\n票据: %s\n", conf.Summary, conf.ID)
@@ -272,7 +285,7 @@ func postText(ctx context.Context, state xcli.State, out io.Writer, text string)
 	}
 	var posted xcli.Posted
 	if err := xcli.CallOnce(ctx, state, "post",
-		map[string]any{"text": text, "confirm_id": conf.ID}, &posted); err != nil {
+		map[string]any{"text": text, "media": media, "confirm_id": conf.ID}, &posted); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "已发布: %s\n", posted.URL)
@@ -319,7 +332,7 @@ transport = "stdio"
 command = %q
 args = ["mcp"]
 allowed_tools = ["x_status", "x_home", "x_post"]
-call_timeout = "90s"
+call_timeout = "180s"
 network = true
 state_dir = true
 `, exe)
@@ -358,7 +371,7 @@ func usage(out io.Writer) {
   golder-x login         open Chrome to log in to X
   golder-x home          print the For You timeline
   golder-x open <url>    open one X post in the browser
-  golder-x post <text>   publish a plain-text post (confirmed in this CLI)
+  golder-x post <text> [-media a.jpg,b.mp4]  publish a post (confirmed in this CLI)
   golder-x pending       list pending confirmation tickets
   golder-x approve <id>  approve a ticket returned by MCP x_post
   golder-x deny <id>     deny a ticket returned by MCP x_post

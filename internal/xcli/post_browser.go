@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -37,10 +39,10 @@ const composeButtonJS = `(() => {
 // Post composes and publishes a plain-text post in the owned browser. It types
 // into the real compose page and reads the CreateTweet GraphQL response for the
 // new post id, so signing and cookies stay in the page.
-func (b *Browser) Post(ctx context.Context, text string) (Posted, error) {
+func (b *Browser) Post(ctx context.Context, text string, media []string) (Posted, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
-		return Posted{}, fmt.Errorf("post text is empty")
+	if text == "" && len(media) == 0 {
+		return Posted{}, fmt.Errorf("post text or media is required")
 	}
 	logged, err := b.LoggedIn(ctx)
 	if err != nil {
@@ -56,29 +58,40 @@ func (b *Browser) Post(ctx context.Context, text string) (Posted, error) {
 	if err := b.waitForTrue(ctx, composeEditorJS, 15*time.Second); err != nil {
 		return Posted{}, fmt.Errorf("X compose page is not ready: %w", err)
 	}
-	if err := b.ws.call(ctx, b.sessionID, "Input.insertText",
-		map[string]any{"text": text}, nil); err != nil {
-		return Posted{}, fmt.Errorf("type post text: %w", err)
-	}
-	if err := b.waitForEditorText(ctx, text); err != nil {
-		// Some React contenteditable builds ignore Input.insertText; fall back to
-		// the browser's own insertText command in the page.
-		encoded, _ := json.Marshal(text)
-		fallback := fmt.Sprintf(`(() => {
+	if text != "" {
+		if err := b.ws.call(ctx, b.sessionID, "Input.insertText",
+			map[string]any{"text": text}, nil); err != nil {
+			return Posted{}, fmt.Errorf("type post text: %w", err)
+		}
+		if err := b.waitForEditorText(ctx, text); err != nil {
+			// Some React contenteditable builds ignore Input.insertText; fall back to
+			// the browser's own insertText command in the page.
+			encoded, _ := json.Marshal(text)
+			fallback := fmt.Sprintf(`(() => {
   const el = document.querySelector('[data-testid="tweetTextarea_0"]') || document.querySelector('[role="textbox"][contenteditable="true"]');
   if (!el) return false;
   el.focus();
   document.execCommand('insertText', false, %s);
   return true;
 })()`, encoded)
-		if _, ferr := b.evalValue(ctx, fallback); ferr != nil {
-			return Posted{}, fmt.Errorf("insert post text: %w", ferr)
+			if _, ferr := b.evalValue(ctx, fallback); ferr != nil {
+				return Posted{}, fmt.Errorf("insert post text: %w", ferr)
+			}
+			if err := b.waitForEditorText(ctx, text); err != nil {
+				return Posted{}, err
+			}
 		}
-		if err := b.waitForEditorText(ctx, text); err != nil {
+	}
+	if len(media) > 0 {
+		if err := b.attachMedia(ctx, media); err != nil {
 			return Posted{}, err
 		}
 	}
-	x, y, err := b.waitForPostButton(ctx, 15*time.Second)
+	buttonTimeout := 15 * time.Second
+	if len(media) > 0 {
+		buttonTimeout = 60 * time.Second
+	}
+	x, y, err := b.waitForPostButton(ctx, buttonTimeout)
 	if err != nil {
 		return Posted{}, err
 	}
@@ -87,6 +100,95 @@ func (b *Browser) Post(ctx context.Context, text string) (Posted, error) {
 		return Posted{}, fmt.Errorf("click Post: %w", err)
 	}
 	return b.waitForCreateTweet(ctx, 20*time.Second)
+}
+
+// attachMedia feeds local files to X's compose file input and waits for each
+// upload to reach its FINALIZE response. It works for images and videos; the
+// browser still performs the actual multipart upload.
+func (b *Browser) attachMedia(ctx context.Context, media []string) error {
+	paths := make([]string, 0, len(media))
+	for _, raw := range media {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("media %q: %w", p, err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return fmt.Errorf("media %q: %w", p, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("media %q is not a regular file", p)
+		}
+		paths = append(paths, abs)
+	}
+	if len(paths) == 0 {
+		return fmt.Errorf("no media files to attach")
+	}
+	if err := b.ws.call(ctx, b.sessionID, "DOM.enable", nil, nil); err != nil {
+		return fmt.Errorf("enable DOM: %w", err)
+	}
+	raw, err := b.ws.send(ctx, "Runtime.evaluate", map[string]any{
+		"expression":    `document.querySelector('[data-testid="fileInput"]') || document.querySelector('input[type="file"]')`,
+		"objectGroup":   "x-media",
+		"returnByValue": false,
+	}, b.sessionID)
+	if err != nil {
+		return fmt.Errorf("find media input: %w", err)
+	}
+	var found struct {
+		Result struct {
+			ObjectID string `json:"objectId"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &found) != nil || found.Result.ObjectID == "" {
+		return fmt.Errorf("X compose media input was not found")
+	}
+	b.drainEvents()
+	if err := b.ws.call(ctx, b.sessionID, "DOM.setFileInputFiles",
+		map[string]any{"files": paths, "objectId": found.Result.ObjectID}, nil); err != nil {
+		return fmt.Errorf("attach media: %w", err)
+	}
+	return b.waitForMediaFinalize(ctx, len(paths), 90*time.Second)
+}
+
+func (b *Browser) waitForMediaFinalize(ctx context.Context, want int, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	done := 0
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-b.ws.events:
+			if ev.SessionID != b.sessionID || ev.Method != "Network.responseReceived" {
+				continue
+			}
+			var payload struct {
+				Response struct {
+					URL    string `json:"url"`
+					Status int    `json:"status"`
+				} `json:"response"`
+			}
+			if json.Unmarshal(ev.Params, &payload) != nil || !isMediaFinalizeResponse(payload.Response.URL) {
+				continue
+			}
+			if payload.Response.Status >= 400 {
+				return fmt.Errorf("media upload returned HTTP %d", payload.Response.Status)
+			}
+			done++
+			if done >= want {
+				return nil
+			}
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("X media upload did not finish (%d/%d FINALIZE responses)", done, want)
+}
+
+func isMediaFinalizeResponse(url string) bool {
+	u := strings.ToLower(url)
+	return strings.Contains(u, "media/upload") && strings.Contains(u, "finalize")
 }
 
 func (b *Browser) drainEvents() {

@@ -40,6 +40,15 @@ func TestIsCreateTweetResponse(t *testing.T) {
 	}
 }
 
+func TestIsMediaFinalizeResponse(t *testing.T) {
+	if !isMediaFinalizeResponse("https://upload.twitter.com/1.1/media/upload.json?command=FINALIZE&media_id=1") {
+		t.Fatal("FINALIZE URL must match")
+	}
+	if isMediaFinalizeResponse("https://upload.twitter.com/1.1/media/upload.json?command=INIT&total_bytes=3") {
+		t.Fatal("INIT URL must not match")
+	}
+}
+
 func TestDaemonPostRequiresConfirmation(t *testing.T) {
 	dir, err := os.MkdirTemp("", "gx-post-")
 	if err != nil {

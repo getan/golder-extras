@@ -110,7 +110,7 @@ func (c *Client) Close() error { return c.conn.Close() }
 func (c *Client) Call(ctx context.Context, method string, params, out any) error {
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		deadline = time.Now().Add(60 * time.Second)
+		deadline = time.Now().Add(3 * time.Minute)
 	}
 	_ = c.conn.SetDeadline(deadline)
 	var raw json.RawMessage
@@ -206,7 +206,7 @@ func handleConn(ctx context.Context, conn net.Conn, token string, handler Handle
 		_ = json.NewEncoder(conn).Encode(Response{Error: "unauthorized"})
 		return
 	}
-	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Minute))
 	result, err := handler(ctx, req)
 	if err != nil {
 		_ = json.NewEncoder(conn).Encode(Response{Error: err.Error()})
