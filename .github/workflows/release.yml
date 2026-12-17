@@ -24,6 +24,7 @@ on:
       - "weibo-v*"
       - "bilibili-v*"
       - "x-v*"
+      - "xhs-v*"
 
 permissions:
   contents: write
@@ -71,8 +72,12 @@ jobs:
               program=x
               version="${tag#x-v}"
               ;;
+            xhs-v*)
+              program=xhs
+              version="${tag#xhs-v}"
+              ;;
             *)
-              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v*, xueqiu-v*, weibo-v*, bilibili-v* or x-v*)"
+              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v*, xueqiu-v*, weibo-v*, bilibili-v*, x-v* or xhs-v*)"
               exit 1
               ;;
           esac
@@ -122,6 +127,11 @@ jobs:
               pkg=github.com/getan/golder-extras/internal/xcli
               main=./x/cmd/golder-x
               readme=x/README.md
+              ;;
+            xhs)
+              pkg=github.com/getan/golder-extras/internal/xhscli
+              main=./xhs/cmd/golder-xhs
+              readme=xhs/README.md
               ;;
             *)
               echo "::error::no build recipe for program '$PROGRAM'"

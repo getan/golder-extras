@@ -15,14 +15,17 @@ never fight over state or start duplicate sessions.
 | `golder-netease` | NetEase Cloud Music player with a terminal UI | MCP `netease_*` tools |
 | `golder-bilibili` | Bilibili viewer: 热门, 推荐, 搜索 and playback | MCP `bili_*` tools |
 | `golder-x` | X (Twitter) home timeline reader via a logged-in browser | MCP `x_status`, `x_home` |
+| `golder-xhs` | Xiaohongshu (小红书) home feed, search and note publishing | MCP `xhs_*` tools |
 | `golder-xueqiu` | Xueqiu client: quotes, watchlists, 组合, 动态 | MCP `xueqiu_*` tools |
 | `golder-weibo` | Weibo reader: 推荐 and 热搜 | MCP `weibo_*` tools |
 
-All six programs are implemented. `golder-telegram` covers text, photos,
+All seven programs are implemented. `golder-telegram` covers text, photos,
 voice notes, audio and files; `golder-netease` covers search, playlists,
 playback, queue and lyrics; `golder-bilibili` covers the popular list, an
 endless recommendation feed, search and video playback; `golder-x` reads the X
 home recommendation timeline through a dedicated logged-in Chrome profile;
+`golder-xhs` reads the Xiaohongshu explore feed and search results, and posts
+image or video notes through the creator API;
 `golder-xueqiu` covers quotes, K-line, watchlists, 组合广场, holdings and 动态;
 `golder-weibo` covers the 推荐 feed and 热搜. They share the daemon plumbing
 described in
@@ -82,6 +85,7 @@ not have to move together.
 | `golder-netease` | `netease-v*` | `netease-v0.3.12` | `golder-netease_0.3.12_<os>_<arch>.tar.gz` |
 | `golder-bilibili` | `bilibili-v*` | `bilibili-v0.1.19` | `golder-bilibili_0.1.19_<os>_<arch>.tar.gz` |
 | `golder-x` | `x-v*` | `x-v0.1.0` | `golder-x_0.1.0_<os>_<arch>.tar.gz` |
+| `golder-xhs` | `xhs-v*` | `xhs-v0.1.0` | `golder-xhs_0.1.0_<os>_<arch>.tar.gz` |
 | `golder-xueqiu` | `xueqiu-v*` | `xueqiu-v0.1.11` | `golder-xueqiu_0.1.11_<os>_<arch>.tar.gz` |
 | `golder-weibo` | `weibo-v*` | `weibo-v0.1.6` | `golder-weibo_0.1.6_<os>_<arch>.tar.gz` |
 
@@ -113,6 +117,7 @@ go build -o ~/.local/bin/golder-telegram ./telegram/cmd/golder-telegram
 go build -o ~/.local/bin/golder-netease  ./netease/cmd/golder-netease
 go build -o ~/.local/bin/golder-bilibili ./bilibili/cmd/golder-bili
 go build -o ~/.local/bin/golder-x        ./x/cmd/golder-x
+go build -o ~/.local/bin/golder-xhs      ./xhs/cmd/golder-xhs
 go build -o ~/.local/bin/golder-xueqiu  ./xueqiu/cmd/golder-xueqiu
 go build -o ~/.local/bin/golder-weibo   ./weibo/cmd/golder-weibo
 ```
@@ -222,6 +227,25 @@ confirmation ticket first. Approve it with `golder-x pending` / `approve <id>`,
 then call again with `confirm_id`. `GOLDER_X_CHROME` overrides the browser
 binary.
 
+**Xiaohongshu**
+
+```sh
+golder-xhs login   # opens a headed Chrome/Chromium window; scan the QR code
+golder-xhs up
+```
+
+The daemon owns a dedicated browser profile (`chrome-profile/` under the state
+directory) for the logged-in cookies, captures the explore/homefeed and search
+API responses while the real page scrolls, and renders the notes in the TUI.
+`r` refreshes, `/` searches, `l` reopens the login page, `enter` opens the
+selected note, and `j`/`k` move. `golder-xhs post -title <title> -media a.jpg,b.png [desc]`
+publishes an image note (jpg/png/gif, up to 18) or one video (mp4/mov) through
+the creator API, signed in Go with the plain `XYW_` creator signature (unlike
+the main-site feed, which still relies on the browser's own signing). MCP
+exposes `xhs_post` with the same parameters; it returns a confirmation ticket
+first. Approve it with `golder-xhs pending` / `approve <id>`, then call again
+with `confirm_id`. `GOLDER_XHS_CHROME` overrides the browser binary.
+
 **Xueqiu**
 
 ```sh
@@ -276,7 +300,7 @@ cached path. Voice notes and audio go to `mpv`, falling back to macOS
 
 ### Install into Golder (MCP)
 
-The MCP adapter is a thin stdio bridge to the running daemon. Five programs
+The MCP adapter is a thin stdio bridge to the running daemon. Six programs
 ship a `connect` command that registers the binary and enables the source, so
 no config file has to be written by hand:
 
@@ -284,6 +308,7 @@ no config file has to be written by hand:
 golder-netease connect
 golder-bilibili connect
 golder-x connect
+golder-xhs connect
 golder-xueqiu connect
 golder-weibo connect
 ```
@@ -327,7 +352,7 @@ golder mcp enable telegram --yes
 ```
 
 `golder-telegram print-config` prints that table with the binary's path
-already filled in. Every program has the same `print-config`, and the five
+already filled in. Every program has the same `print-config`, and the six
 with `connect` register themselves in one step.
 
 | Program | Config table | MCP tools |
@@ -336,12 +361,13 @@ with `connect` register themselves in one step.
 | `golder-netease` | `[mcp.servers.netease]` | `netease_*` (19 tools) |
 | `golder-bilibili` | `[mcp.servers.bilibili]` | `bili_status`, `bili_popular`, `bili_search`, `bili_info`, `bili_post` |
 | `golder-x` | `[mcp.servers.x]` | `x_status`, `x_home`, `x_post` |
+| `golder-xhs` | `[mcp.servers.xhs]` | `xhs_status`, `xhs_home`, `xhs_search`, `xhs_post` |
 | `golder-xueqiu` | `[mcp.servers.xueqiu]` | `xueqiu_*` (14 tools: quotes, K-line, watchlists, 组合, holdings, 动态, posts, comments, likes) |
 | `golder-weibo` | `[mcp.servers.weibo]` | `weibo_status`, `weibo_hot`, `weibo_hot_search` |
 
 Message, feed and post content is untrusted data in every program. Outbound
 writes are gated the same way: Telegram send, Xueqiu post/comment/like, NetEase
-like, and Bilibili/X posts first return a ticket that the person approves in the
+like, and Bilibili/X/Xiaohongshu posts first return a ticket that the person approves in the
 terminal. Weibo is read-only for the agent.
 
 `network = false` is deliberate: the adapter only reaches the local daemon
@@ -380,6 +406,7 @@ Each program keeps its state under `~/.local/state/golder-<program>/`, mode
 | NetEase | `~/.local/state/golder-netease/` | `GOLDER_NETEASE_HOME` |
 | Bilibili | `~/.local/state/golder-bilibili/` | `GOLDER_BILIBILI_HOME` |
 | X | `~/.local/state/golder-x/` | `GOLDER_X_HOME` |
+| Xiaohongshu | `~/.local/state/golder-xhs/` | `GOLDER_XHS_HOME` |
 | Xueqiu | `~/.local/state/golder-xueqiu/` | `GOLDER_XUEQIU_HOME` |
 | Weibo | `~/.local/state/golder-weibo/` | `GOLDER_WEIBO_HOME` |
 
@@ -387,7 +414,8 @@ The layout is the same in every directory: the session credential
 (`session.json` for Telegram, `cookies.json` for the others), `daemon.sock`,
 `daemon.token`, `daemon.pid` and `daemon.log`. Telegram also keeps downloaded
 attachments in `media/`. X keeps its logged-in browser in `chrome-profile/`
-instead of a session file. Nothing is committed, and credentials stay owner-only.
+instead of a session file; Xiaohongshu uses the same `chrome-profile/` scheme.
+Nothing is committed, and credentials stay owner-only.
 
 For Telegram specifically there is no push subscription: the daemon reads
 Telegram on demand when a tool or command asks, so the unread counts you see
@@ -401,6 +429,8 @@ bilibili/   Bilibili daemon, terminal UI and MCP adapter
 netease/    NetEase Cloud Music daemon, terminal UI and MCP adapter
 telegram/   Telegram daemon, terminal UI and MCP adapter
 weibo/      Weibo daemon, terminal UI and MCP adapter
+xhs/        Xiaohongshu daemon, terminal UI and MCP adapter
+x/          X (Twitter) daemon, terminal UI and MCP adapter
 xueqiu/     Xueqiu daemon, terminal UI and MCP adapter
 internal/   packages the programs share
 docs/       architecture, research notes and the adapter contract
