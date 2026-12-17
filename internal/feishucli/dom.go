@@ -12,59 +12,123 @@ import (
 
 // The Feishu web messenger is a complex SPA; its DOM class names are hashed and
 // change between builds. These extractors try several stable data-testid and
-// semantic selectors first, then fall back to class-name heuristics. They are
-// deliberately conservative: anything unparseable is skipped rather than
-// turned into a wrong chat or message.
+// semantic selectors first, then fall back to class-name heuristics. They walk
+// open shadow roots and same-origin iframes when nothing matches in the top
+// document. They are deliberately conservative: anything unparseable is
+// skipped rather than turned into a wrong chat or message.
+const (
+	// domWaitTimeout bounds how long reads wait for the SPA to render the chat
+	// list or message list before returning an empty result.
+	domWaitTimeout = 8 * time.Second
+	// domPollInterval is the delay between DOM readiness polls.
+	domPollInterval = 300 * time.Millisecond
+)
+
 const feishuHelpersJS = `
 const __fsVisible = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
 const __fsText = el => (el ? (el.innerText || el.textContent || '') : '').replace(/\u00a0/g, ' ').trim();
-const __fsAll = sels => {
-  const seen = new Set(); const out = [];
-  for (const s of sels) {
-    for (const el of document.querySelectorAll(s)) {
-      if (!seen.has(el) && __fsVisible(el)) { seen.add(el); out.push(el); }
+const __fsQuery = (root, s) => { try { return [...root.querySelectorAll(s)]; } catch (e) { return []; } };
+const __fsRoots = () => {
+  const roots = [document]; const queue = [document];
+  while (queue.length) {
+    const root = queue.shift();
+    for (const el of __fsQuery(root, '*')) {
+      if (el.shadowRoot && !roots.includes(el.shadowRoot)) { roots.push(el.shadowRoot); queue.push(el.shadowRoot); }
+      if (el.tagName === 'IFRAME') {
+        try {
+          const doc = el.contentDocument;
+          if (doc && !roots.includes(doc)) { roots.push(doc); queue.push(doc); }
+        } catch (e) {}
+      }
     }
   }
+  return roots;
+};
+const __fsAll = sels => {
+  const seen = new Set(); const out = [];
+  const collect = root => {
+    for (const s of sels) {
+      for (const el of __fsQuery(root, s)) {
+        if (!seen.has(el) && __fsVisible(el)) { seen.add(el); out.push(el); }
+      }
+    }
+  };
+  collect(document);
+  if (out.length) return out;
+  for (const root of __fsRoots()) { if (root !== document) collect(root); }
   return out;
 };
 const __fsFirst = sels => {
-  for (const s of sels) {
-    for (const el of document.querySelectorAll(s)) {
-      if (__fsVisible(el)) return el;
+  const one = root => {
+    for (const s of sels) {
+      for (const el of __fsQuery(root, s)) { if (__fsVisible(el)) return el; }
     }
+    return null;
+  };
+  const hit = one(document);
+  if (hit) return hit;
+  for (const root of __fsRoots()) {
+    if (root === document) continue;
+    const el = one(root);
+    if (el) return el;
+  }
+  return null;
+};
+const __fsIn = (root, sels) => {
+  for (const s of sels) {
+    for (const el of __fsQuery(root, s)) { if (__fsVisible(el)) return el; }
   }
   return null;
 };
 const __fsChatEls = () => {
-  let els = __fsAll([
+  const els = __fsAll([
+    '[class*="feed-shortcut-item"]',
     '[data-testid*="chat-item"]', '[data-testid*="conversation-item"]', '[data-testid*="session-item"]',
-    '[data-testid*="chatItem"]', '[data-testid*="conversationItem"]',
+    '[data-testid*="chatItem"]', '[data-testid*="conversationItem"]', '[data-testid*="sessionItem"]',
+    '[data-testid*="chatListItem"]', '[data-testid*="conversationListItem"]',
+    '[data-chat-id]', '[data-conversation-id]', '[data-session-id]',
     '[class*="chatItem"]', '[class*="conversationItem"]', '[class*="sessionItem"]',
     '[class*="chat-item"]', '[class*="conversation-item"]', '[class*="session-item"]',
-    '[class*="chat_list_item"]', '[class*="conversation_list_item"]'
+    '[class*="chat_item"]', '[class*="conversation_item"]', '[class*="session_item"]',
+    '[class*="chat_list_item"]', '[class*="conversation_list_item"]',
+    '[class*="chatListItem"]', '[class*="conversationListItem"]'
   ]);
   if (els.length) return els;
   const list = __fsFirst([
-    '[class*="chatList"]', '[class*="chat-list"]', '[class*="conversationList"]',
-    '[class*="conversation-list"]', '[class*="leftPanel"]', '[class*="left-panel"]',
-    'aside', '[role="list"]'
+    '[class*="feed-shortcut-list"]',
+    '[class*="chatList"]', '[class*="chat-list"]', '[class*="chat_list"]',
+    '[class*="conversationList"]', '[class*="conversation-list"]', '[class*="conversation_list"]',
+    '[class*="leftPanel"]', '[class*="left-panel"]', '[class*="left_panel"]',
+    'aside', '[role="list"]', '[role="listbox"]'
   ]);
   if (!list) return [];
-  const items = [...list.querySelectorAll('[role="listitem"], li, [class*="item"]')].filter(__fsVisible);
+  const items = __fsQuery(list, '[class*="feed-shortcut-item"], [role="listitem"], [role="option"], li, [class*="item"]').filter(__fsVisible);
   return items.filter(el => __fsText(el).length > 0);
 };
 const __fsMessageEls = () => {
   let els = __fsAll([
-    '[data-testid*="message-item"]', '[data-testid*="messageItem"]',
-    '[class*="messageItem"]', '[class*="message-item"]', '[class*="msgItem"]', '[class*="msg-item"]',
-    '[class*="message_item"]'
+    '.js-message-item',
+    '[class*="message-item"]'
   ]);
   if (els.length) return els;
+  els = __fsAll([
+    '[data-message-id]', '[data-msg-id]', '[data-testid*="message-item"]', '[data-testid*="messageItem"]',
+    '[class*="message_item"]',
+    '[class*="msgItem"]', '[class*="msg-item"]', '[class*="msg_item"]'
+  ]);
+  if (els.length) return els;
+  // No chat thread open: the message center shows feed cards.
+  els = __fsAll(['[class*="a11y_feed_card_item"]']);
+  if (els.length) return els;
   const list = __fsFirst([
-    '[class*="messageList"]', '[class*="message-list"]', '[class*="chatMessages"]',
-    '[class*="messageContainer"]', '[role="log"]'
+    '[class*="feed-main-list"]', '[class*="a11y_feed_main_list"]',
+    '[class*="messageList"]', '[class*="message-list"]', '[class*="message_list"]',
+    '[class*="chatMessages"]', '[class*="chat-messages"]', '[class*="messageContainer"]',
+    '[role="log"]'
   ]);
   if (!list) return [];
+  const cards = __fsQuery(list, '[class*="a11y_feed_card_item"], [class*="message-item"], [class*="messageItem"], [data-feed-id]').filter(__fsVisible);
+  if (cards.length) return cards;
   return [...list.children].filter(el => __fsVisible(el) && __fsText(el).length > 0);
 };
 `
@@ -72,77 +136,150 @@ const __fsMessageEls = () => {
 const chatsJS = `(() => {
   ` + feishuHelpersJS + `
   const items = __fsChatEls().map(el => {
-    const lines = __fsText(el).split('\n').map(s => s.trim()).filter(Boolean);
-    const name = lines[0] || '';
-    const preview = lines.slice(1).join(' ');
-    const badge = el.querySelector('[class*="unread"], [class*="badge"], [data-testid*="unread"]');
+    const badge = __fsIn(el, ['sup[class*="badge"]', '[class*="badge"]', '[class*="unread"]', '[data-testid*="unread"]']);
     let unread = 0;
     if (badge) {
-      const m = (badge.innerText || '').match(/\d+/);
+      const m = ((badge.getAttribute('title') || '') + ' ' + __fsText(badge)).match(/\d+/);
       if (m) unread = parseInt(m[0], 10);
     }
-    const timeEl = el.querySelector('[class*="time"], [class*="Time"]');
-    return {name, preview, unread, time: timeEl ? __fsText(timeEl) : ''};
+    const texts = [];
+    for (const node of __fsQuery(el, '*')) {
+      if (node.children.length !== 0) continue;
+      if (badge && badge.contains(node)) continue;
+      if (!__fsVisible(node)) continue;
+      const t = (node.innerText || node.textContent || '').replace(/\u00a0/g, ' ').trim();
+      if (t && !texts.includes(t)) texts.push(t);
+    }
+    let name = texts[0] || '';
+    let preview = texts.slice(1).join(' ');
+    if (!name) {
+      const lines = __fsText(el).split('\n').map(s => s.trim()).filter(Boolean);
+      name = lines[0] || '';
+      preview = lines.slice(1).join(' ');
+    }
+    return {name, preview, unread, time: ''};
   }).filter(c => c.name);
   return JSON.stringify(items);
 })()`
 
 const messagesJS = `(() => {
   ` + feishuHelpersJS + `
+  const timeRe = /^(?:昨天|前天|(?:星期|周)[一二三四五六日天])?\s*\d{1,2}:\d{2}(?::\d{2})?$|^\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}$/;
   const items = __fsMessageEls().map(el => {
-    const text = __fsText(el);
-    const lines = text.split('\n').map(s => s.trim()).filter(Boolean);
-    const senderEl = el.querySelector('[class*="sender"], [class*="userName"], [class*="user-name"], [class*="nickname"], [class*="avatarName"]');
-    const timeEl = el.querySelector('[class*="time"], [class*="Time"]');
-    const contentEl = el.querySelector('[class*="text"], [class*="content"], [class*="messageBody"]');
+    const badge = __fsIn(el, ['sup[class*="badge"]', '[class*="badge"]', '[class*="unread"]', '[data-testid*="unread"]']);
+    const senderEl = __fsIn(el, ['.message-info-name', '[class*="message-info-name"]']);
+    const timeEl = __fsIn(el, ['.message-timestamp', '[class*="message-timestamp"]']);
+    const contentEl = __fsIn(el, ['.message-content', '[class*="message-content-container"]', '[class*="richTextContainer"]']);
+    const lines = [];
+    for (const node of __fsQuery(el, '*')) {
+      if (node.children.length !== 0) continue;
+      if (badge && badge.contains(node)) continue;
+      if (!__fsVisible(node)) continue;
+      const t = (node.innerText || node.textContent || '').replace(/\u00a0/g, ' ').trim();
+      if (!t) continue;
+      for (const l of t.split('\n').map(s => s.trim()).filter(Boolean)) lines.push(l);
+    }
     let sender = senderEl ? __fsText(senderEl) : '';
-    let body = contentEl ? __fsText(contentEl) : text;
-    if (!sender && lines.length > 1) sender = lines[0];
-    if (!body) body = lines.join(' ');
-    return {sender, time: timeEl ? __fsText(timeEl) : '', text: body};
+    let time = timeEl ? __fsText(timeEl) : '';
+    let body = contentEl ? __fsText(contentEl) : '';
+    let ti = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (timeRe.test(lines[i])) { ti = i; if (!time) time = lines[i]; break; }
+    }
+    if (!body) {
+      if (!sender) sender = lines[0] || '';
+      body = ti >= 0 ? lines.slice(ti + 1).join(' ') : lines.slice(1).join(' ');
+      if (!body) body = lines.join(' ');
+    }
+    if (!sender) sender = lines[0] || '';
+    return {sender, time, text: body};
   }).filter(m => m.text);
   return JSON.stringify(items);
 })()`
 
-func openChatJS(index int) string {
+func chatPointJS(index int) string {
 	return fmt.Sprintf(`(() => {
   %s
-  const els = __fsChatEls();
-  const el = els[%d];
-  if (!el) return 'false';
+  const el = __fsChatEls()[%d];
+  if (!el) return 'null';
   el.scrollIntoView({block: 'center'});
-  el.click();
-  return 'true';
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return 'null';
+  return JSON.stringify({x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 24))});
 })()`, feishuHelpersJS, index)
 }
 
 const focusEditorJS = `(() => {
   ` + feishuHelpersJS + `
-  const sels = [
+  const els = __fsAll([
+    '.chatEditor [contenteditable="true"]',
+    '.chatEditorContainer [contenteditable="true"]',
     '[data-testid*="editor"] [contenteditable="true"]',
     '[contenteditable="true"][role="textbox"]',
     '[class*="editor"] [contenteditable="true"]',
     '[class*="chatInput"] [contenteditable="true"]',
     '[class*="input"] [contenteditable="true"]',
     '[contenteditable="true"]'
-  ];
-  for (const s of sels) {
-    const els = [...document.querySelectorAll(s)].filter(__fsVisible);
-    if (els.length) {
-      const el = els[els.length - 1];
-      el.focus();
-      return 'true';
-    }
-  }
-  return 'false';
+  ]);
+  if (!els.length) return 'false';
+  const el = els[els.length - 1];
+  el.focus();
+  return 'true';
 })()`
 
 const messengerReadyJS = `(() => {
   const href = location.href || '';
-  if (href.includes('/login') || href.includes('/accounts/') || href.includes('/passport')) return 'false';
-  if (!href.includes('/messenger')) return 'false';
+  let u;
+  try { u = new URL(href); } catch (e) { return 'false'; }
+  const host = u.hostname.toLowerCase();
+  const path = (u.pathname || '').toLowerCase();
+  if (host === 'accounts.feishu.cn' || host === 'passport.feishu.cn' || host.endsWith('.accounts.feishu.cn')) return 'false';
+  if (path.startsWith('/login') || path.startsWith('/accounts/') || path.startsWith('/passport')) return 'false';
+  if (!path.includes('/messenger')) return 'false';
+  ` + feishuHelpersJS + `
   const body = document.body ? (document.body.innerText || '') : '';
-  return body.trim().length > 0 ? 'true' : 'false';
+  if (body.trim().length === 0) return 'false';
+  if (__fsQuery(document, 'input[type="password"]').some(__fsVisible)) return 'false';
+  if (__fsChatEls().length || __fsMessageEls().length) return 'true';
+  if (__fsAll(['[contenteditable="true"]', '[role="textbox"]']).length) return 'true';
+  let visible = 0;
+  for (const el of __fsQuery(document, '*')) {
+    if (__fsVisible(el)) visible++;
+    if (visible > 80) break;
+  }
+  return (visible > 40 && body.trim().length > 40) ? 'true' : 'false';
+})()`
+
+const dumpJS = `(() => {
+  const parts = [];
+  const push = (label, html) => { if (html) parts.push('<!-- ' + label + ' -->\n' + html); };
+  const docEl = document.documentElement;
+  push('document', docEl ? docEl.outerHTML : '');
+  const seen = new Set([document]);
+  const queue = [document];
+  while (queue.length) {
+    const root = queue.shift();
+    let els = [];
+    try { els = [...root.querySelectorAll('*')]; } catch (e) {}
+    for (const el of els) {
+      if (el.shadowRoot && !seen.has(el.shadowRoot)) {
+        seen.add(el.shadowRoot);
+        push('shadow-root <' + el.tagName.toLowerCase() + '>', el.shadowRoot.innerHTML);
+        queue.push(el.shadowRoot);
+      }
+      if (el.tagName === 'IFRAME') {
+        try {
+          const doc = el.contentDocument;
+          if (doc && !seen.has(doc)) {
+            seen.add(doc);
+            push('iframe ' + (el.src || ''), doc.documentElement ? doc.documentElement.outerHTML : '');
+            queue.push(doc);
+          }
+        } catch (e) {}
+      }
+    }
+  }
+  return parts.join('\n');
 })()`
 
 // ParseChats decodes the JSON string produced by chatsJS.
@@ -213,38 +350,64 @@ func ParseMessages(raw string) ([]Message, error) {
 	return out, nil
 }
 
-// FetchChats reads the visible conversation list from the messenger page.
+// FetchChats reads the visible conversation list from the messenger page. The
+// SPA renders conversations after document load, so empty reads are retried
+// until a list appears or domWaitTimeout elapses.
 func (b *Browser) FetchChats(ctx context.Context) ([]Chat, error) {
-	raw, err := b.eval(ctx, chatsJS)
-	if err != nil {
-		return nil, err
+	deadline := time.Now().Add(domWaitTimeout)
+	for {
+		raw, err := b.eval(ctx, chatsJS)
+		if err != nil {
+			return nil, err
+		}
+		var decoded string
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return nil, fmt.Errorf("decode chats value: %w", err)
+		}
+		chats, err := ParseChats(decoded)
+		if err != nil {
+			return nil, err
+		}
+		if len(chats) > 0 || !time.Now().Before(deadline) {
+			return chats, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(domPollInterval):
+		}
 	}
-	var decoded string
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return nil, fmt.Errorf("decode chats value: %w", err)
-	}
-	return ParseChats(decoded)
 }
 
-// FetchMessages clicks the chat at index and reads the visible message list.
+// FetchMessages clicks the chat at index and polls for the rendered message
+// list, since the conversation view loads asynchronously.
 func (b *Browser) FetchMessages(ctx context.Context, chatIndex int) ([]Message, error) {
-	raw, err := b.eval(ctx, openChatJS(chatIndex))
-	if err != nil {
+	if err := b.clickChat(ctx, chatIndex); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(string(raw)) != `"true"` {
-		return nil, fmt.Errorf("chat index %d is not in the visible conversation list", chatIndex)
+	deadline := time.Now().Add(domWaitTimeout)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(domPollInterval):
+		}
+		raw, err := b.eval(ctx, messagesJS)
+		if err != nil {
+			return nil, err
+		}
+		var decoded string
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return nil, fmt.Errorf("decode messages value: %w", err)
+		}
+		messages, err := ParseMessages(decoded)
+		if err != nil {
+			return nil, err
+		}
+		if len(messages) > 0 || !time.Now().Before(deadline) {
+			return messages, nil
+		}
 	}
-	time.Sleep(700 * time.Millisecond)
-	raw, err = b.eval(ctx, messagesJS)
-	if err != nil {
-		return nil, err
-	}
-	var decoded string
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return nil, fmt.Errorf("decode messages value: %w", err)
-	}
-	return ParseMessages(decoded)
 }
 
 // SendMessage focuses the composer, inserts text and presses Enter. The real
@@ -259,11 +422,11 @@ func (b *Browser) SendMessage(ctx context.Context, chatIndex int, text string) e
 			return err
 		}
 	}
-	focus, err := b.eval(ctx, focusEditorJS)
+	focused, err := b.waitForJS(ctx, focusEditorJS, domWaitTimeout)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(focus)) != `"true"` {
+	if !focused {
 		return fmt.Errorf("feishu message input was not found")
 	}
 	if err := b.ws.call(ctx, b.sessionID, "Input.insertText", map[string]any{"text": text}, nil); err != nil {
@@ -282,21 +445,52 @@ func (b *Browser) SendMessage(ctx context.Context, chatIndex int, text string) e
 }
 
 func (b *Browser) openChat(ctx context.Context, chatIndex int) error {
-	raw, err := b.eval(ctx, openChatJS(chatIndex))
+	return b.clickChat(ctx, chatIndex)
+}
+
+// clickChat selects the visible conversation at index with real CDP mouse
+// events. The messenger list handles pointer/drag events and ignores synthetic
+// element.click() calls.
+func (b *Browser) clickChat(ctx context.Context, chatIndex int) error {
+	if err := b.ensurePage(ctx); err != nil {
+		return err
+	}
+	b.activatePage(ctx)
+	raw, err := b.eval(ctx, chatPointJS(chatIndex))
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(raw)) != `"true"` {
+	var point string
+	if err := json.Unmarshal(raw, &point); err != nil {
+		return fmt.Errorf("locate chat %d: %w", chatIndex, err)
+	}
+	if point == "" || point == "null" {
 		return fmt.Errorf("chat index %d is not in the visible conversation list", chatIndex)
 	}
-	time.Sleep(700 * time.Millisecond)
+	var pt struct {
+		X int `json:"x"`
+		Y int `json:"y"`
+	}
+	if err := json.Unmarshal([]byte(point), &pt); err != nil {
+		return fmt.Errorf("decode chat %d position: %w", chatIndex, err)
+	}
+	steps := []map[string]any{
+		{"type": "mouseMoved", "x": pt.X, "y": pt.Y},
+		{"type": "mousePressed", "x": pt.X, "y": pt.Y, "button": "left", "buttons": 1, "clickCount": 1},
+		{"type": "mouseReleased", "x": pt.X, "y": pt.Y, "button": "left", "buttons": 0, "clickCount": 1},
+	}
+	for _, params := range steps {
+		if err := b.ws.call(ctx, b.sessionID, "Input.dispatchMouseEvent", params, nil); err != nil {
+			return fmt.Errorf("click chat %d: %w", chatIndex, err)
+		}
+	}
 	return nil
 }
 
-// DumpHTML saves the current page HTML so selectors can be tuned against a
-// real logged-in page.
+// DumpHTML saves the current page HTML (plus open shadow roots and same-origin
+// iframes) so selectors can be tuned against a real logged-in page.
 func (b *Browser) DumpHTML(ctx context.Context, path string) (string, error) {
-	raw, err := b.eval(ctx, `document.documentElement.outerHTML`)
+	raw, err := b.eval(ctx, dumpJS)
 	if err != nil {
 		return "", err
 	}

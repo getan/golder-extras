@@ -63,3 +63,42 @@ func TestLoggedInFalseOnLoginPage(t *testing.T) {
 		}
 	}
 }
+
+func TestReusablePageTarget(t *testing.T) {
+	infos := []cdpTargetInfo{
+		{TargetID: "ui", Type: "browser_ui", URL: "chrome://webui-toolbar.top-chrome/"},
+		{TargetID: "feishu", Type: "page", URL: "https://example.feishu.cn/next/messenger/"},
+		{TargetID: "blank", Type: "page", URL: "about:blank"},
+	}
+	if got := reusablePageTarget(infos); got != "feishu" {
+		t.Fatalf("reusablePageTarget(feishu+blank) = %q, want feishu", got)
+	}
+	if got := reusablePageTarget(infos[2:]); got != "blank" {
+		t.Fatalf("reusablePageTarget(blank) = %q, want blank", got)
+	}
+	if got := reusablePageTarget(infos[:1]); got != "" {
+		t.Fatalf("reusablePageTarget(no page) = %q, want empty", got)
+	}
+	if got := reusablePageTarget([]cdpTargetInfo{{TargetID: "idp", Type: "page", URL: "https://accounts.doubao.com/oauth"}}); got != "" {
+		t.Fatalf("reusablePageTarget(unrelated page) = %q, want empty", got)
+	}
+}
+
+func TestNavigatedReadyState(t *testing.T) {
+	cases := []struct {
+		ready, href string
+		want        bool
+	}{
+		{"interactive", "https://example.feishu.cn/next/messenger/", true},
+		{"complete", "https://example.feishu.cn/next/messenger/", true},
+		{"loading", "https://example.feishu.cn/next/messenger/", false},
+		{"complete", "about:blank", false},
+		{"interactive", "chrome://newtab/", false},
+		{"interactive", "", false},
+	}
+	for _, tt := range cases {
+		if got := navigated(tt.ready, tt.href); got != tt.want {
+			t.Errorf("navigated(%q, %q) = %v, want %v", tt.ready, tt.href, got, tt.want)
+		}
+	}
+}

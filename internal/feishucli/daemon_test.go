@@ -84,6 +84,48 @@ func TestServiceStatusWithoutBrowser(t *testing.T) {
 	}
 }
 
+func TestDaemonPrepareWithoutURL(t *testing.T) {
+	t.Setenv("GOLDER_FEISHU_URL", "")
+	dir := t.TempDir()
+	state, err := OpenState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Daemon{State: state}.Run(ctx, nil)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		callCtx, callCancel := context.WithTimeout(ctx, time.Second)
+		var st Status
+		err := CallOnce(callCtx, state, "prepare", nil, &st)
+		callCancel()
+		if err != nil && strings.Contains(err.Error(), "messenger URL") {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("prepare without a configured URL: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chrome-profile")); err == nil {
+		t.Fatal("prepare without a configured URL must not create a Chrome profile")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("daemon returned: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+}
+
 func TestDaemonSendRequiresConfirmation(t *testing.T) {
 	dir, err := os.MkdirTemp("", "gfs-send-")
 	if err != nil {

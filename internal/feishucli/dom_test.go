@@ -67,14 +67,14 @@ func TestParseMessagesEmptyAndInvalid(t *testing.T) {
 	}
 }
 
-func TestOpenChatJSIndex(t *testing.T) {
-	expr := openChatJS(7)
-	if !strings.Contains(expr, "els[7]") {
-		t.Fatalf("openChatJS(7) did not index els[7]: %s", expr)
+func TestChatPointJSIndex(t *testing.T) {
+	expr := chatPointJS(7)
+	if !strings.Contains(expr, "__fsChatEls()[7]") {
+		t.Fatalf("chatPointJS(7) did not index __fsChatEls()[7]: %s", expr)
 	}
-	for _, want := range []string{"chat-item", "conversation-item", "click()"} {
+	for _, want := range []string{"feed-shortcut-item", "getBoundingClientRect", "scrollIntoView"} {
 		if !strings.Contains(expr, want) {
-			t.Errorf("openChatJS missing %q", want)
+			t.Errorf("chatPointJS missing %q", want)
 		}
 	}
 }
@@ -88,5 +88,42 @@ func TestMessengerJSSelectors(t *testing.T) {
 	}
 	if !strings.Contains(focusEditorJS, `contenteditable="true"`) {
 		t.Error("focusEditorJS must target a contenteditable editor")
+	}
+}
+
+func TestFeishuHelpersDeepTraversal(t *testing.T) {
+	for _, want := range []string{"shadowRoot", "IFRAME", "contentDocument", "__fsChatEls", "__fsMessageEls"} {
+		if !strings.Contains(feishuHelpersJS, want) {
+			t.Errorf("feishuHelpersJS missing %q", want)
+		}
+	}
+	for _, want := range []string{"data-chat-id", "conversation_item", "__fsIn"} {
+		if !strings.Contains(chatsJS, want) {
+			t.Errorf("chatsJS missing %q", want)
+		}
+	}
+	if !strings.Contains(dumpJS, "shadow-root") || !strings.Contains(dumpJS, "iframe") {
+		t.Error("dumpJS must include shadow roots and iframes")
+	}
+	for _, want := range []string{"feed-shortcut-item", "a11y_feed_card_item", ".js-message-item"} {
+		if !strings.Contains(feishuHelpersJS, want) {
+			t.Errorf("feishuHelpersJS missing real messenger selector %q", want)
+		}
+	}
+	for _, want := range []string{"message-info-name", "message-timestamp", "message-content"} {
+		if !strings.Contains(messagesJS, want) {
+			t.Errorf("messagesJS missing real chat message selector %q", want)
+		}
+	}
+	if !strings.Contains(focusEditorJS, ".chatEditor") {
+		t.Error("focusEditorJS must target the real .chatEditor composer")
+	}
+}
+
+func TestMessengerReadyJSChecksRenderedUI(t *testing.T) {
+	for _, want := range []string{`input[type="password"]`, "__fsChatEls", "__fsAll", "visible > 40"} {
+		if !strings.Contains(messengerReadyJS, want) {
+			t.Errorf("messengerReadyJS missing %q guard", want)
+		}
 	}
 }

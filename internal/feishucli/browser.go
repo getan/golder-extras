@@ -72,18 +72,6 @@ func requireMessengerURL(state State) (string, error) {
 	return "", fmt.Errorf("no messenger URL configured: run `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` or set GOLDER_FEISHU_URL")
 }
 
-func loginPageURL(state State) (string, error) {
-	messenger, err := requireMessengerURL(state)
-	if err != nil {
-		return "", err
-	}
-	u, err := url.Parse(messenger)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("invalid messenger URL %q", messenger)
-	}
-	return u.Scheme + "://" + u.Host + "/login", nil
-}
-
 // Browser owns one headed Chrome process and one page target. It drives the
 // real Feishu web messenger over CDP so the SPA's own session and protocol do
 // the work; no private API is reimplemented here.
@@ -156,6 +144,7 @@ func (b *Browser) launch(ctx context.Context) error {
 		"--user-data-dir="+b.profile,
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--hide-crash-restore-bubble",
 		"--disable-blink-features=AutomationControlled",
 		"--remote-allow-origins=*",
 		"--window-size=1280,900",
@@ -163,6 +152,8 @@ func (b *Browser) launch(ctx context.Context) error {
 	)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.Stdin = nil
+	clearDevToolsPort(b.profile)
+	resetChromeSession(b.profile)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start Chrome: %w", err)
 	}
@@ -200,6 +191,7 @@ func (b *Browser) killChrome() {
 	_ = b.cmd.Process.Kill()
 	_ = b.cmd.Wait()
 	b.cmd = nil
+	clearDevToolsPort(b.profile)
 }
 
 func findChrome() (string, error) {
@@ -254,6 +246,93 @@ func readDevToolsPort(profile string) (int, string, error) {
 	return port, path, nil
 }
 
+// clearDevToolsPort removes a leftover DevToolsActivePort file so a new Chrome
+// launch never connects to a stale port from a previous process.
+func clearDevToolsPort(profile string) {
+	_ = os.Remove(filepath.Join(profile, "DevToolsActivePort"))
+}
+
+// resetChromeSession deletes Chrome's saved session state and clears the
+// crashed-exit flags before a launch. After an unclean exit Chrome restores
+// old tabs whose target metadata has the old URL (for example the messenger
+// page) while the actual document is an unloaded about:blank; reusing such a
+// target makes navigation time out.
+func resetChromeSession(profile string) {
+	defaultDir := filepath.Join(profile, "Default")
+	_ = os.RemoveAll(filepath.Join(defaultDir, "Sessions"))
+	for _, name := range []string{"Current Session", "Current Tabs", "Last Session", "Last Tabs"} {
+		_ = os.Remove(filepath.Join(defaultDir, name))
+	}
+	prefsPath := filepath.Join(defaultDir, "Preferences")
+	raw, err := os.ReadFile(prefsPath)
+	if err != nil {
+		return
+	}
+	var prefs map[string]any
+	if err := json.Unmarshal(raw, &prefs); err != nil {
+		return
+	}
+	prof, ok := prefs["profile"].(map[string]any)
+	if !ok {
+		prof = map[string]any{}
+	}
+	prof["exit_type"] = "Normal"
+	prof["exited_cleanly"] = true
+	prefs["profile"] = prof
+	out, err := json.Marshal(prefs)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(prefsPath, out, 0o600)
+}
+
+type cdpTargetInfo struct {
+	TargetID string `json:"targetId"`
+	Type     string `json:"type"`
+	URL      string `json:"url"`
+}
+
+// reusablePageTarget picks an existing page target to reuse instead of
+// opening another tab. Chrome launched with about:blank already owns a page;
+// creating a second target leaves an extra blank tab that can stay in front
+// while the controlled tab is hidden.
+func reusablePageTarget(infos []cdpTargetInfo) string {
+	blank := ""
+	for _, ti := range infos {
+		if ti.Type != "page" || ti.TargetID == "" {
+			continue
+		}
+		u := strings.ToLower(ti.URL)
+		if strings.Contains(u, "feishu.cn") || strings.Contains(u, "feishu.net") || strings.Contains(u, "larksuite.com") {
+			return ti.TargetID
+		}
+		if blank == "" && (u == "about:blank" || strings.HasPrefix(u, "chrome://newtab")) {
+			blank = ti.TargetID
+		}
+	}
+	return blank
+}
+
+func (b *Browser) existingPageTarget(ctx context.Context) string {
+	var listed struct {
+		TargetInfos []cdpTargetInfo `json:"targetInfos"`
+	}
+	if err := b.ws.call(ctx, "", "Target.getTargets", nil, &listed); err != nil {
+		return ""
+	}
+	return reusablePageTarget(listed.TargetInfos)
+}
+
+// activatePage brings the controlled tab and its window to the front so the
+// person sees the page the daemon opened or reused.
+func (b *Browser) activatePage(ctx context.Context) {
+	if b.ws == nil || b.sessionID == "" {
+		return
+	}
+	_ = b.ws.call(ctx, "", "Target.activateTarget", map[string]any{"targetId": b.targetID}, nil)
+	_ = b.ws.call(ctx, b.sessionID, "Page.bringToFront", nil, nil)
+}
+
 func (b *Browser) ensurePage(ctx context.Context) error {
 	if b.ws == nil {
 		return errors.New("browser is not running")
@@ -265,25 +344,30 @@ func (b *Browser) ensurePage(ctx context.Context) error {
 		}
 		b.sessionID, b.targetID = "", ""
 	}
-	var created struct {
-		TargetID string `json:"targetId"`
-	}
-	if err := b.ws.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank"}, &created); err != nil {
-		return fmt.Errorf("create page: %w", err)
+	targetID := b.existingPageTarget(ctx)
+	if targetID == "" {
+		var created struct {
+			TargetID string `json:"targetId"`
+		}
+		if err := b.ws.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank"}, &created); err != nil {
+			return fmt.Errorf("create page: %w", err)
+		}
+		targetID = created.TargetID
 	}
 	var attached struct {
 		SessionID string `json:"sessionId"`
 	}
 	if err := b.ws.call(ctx, "", "Target.attachToTarget",
-		map[string]any{"targetId": created.TargetID, "flatten": true}, &attached); err != nil {
+		map[string]any{"targetId": targetID, "flatten": true}, &attached); err != nil {
 		return fmt.Errorf("attach page: %w", err)
 	}
-	b.targetID, b.sessionID = created.TargetID, attached.SessionID
+	b.targetID, b.sessionID = targetID, attached.SessionID
 	for _, method := range []string{"Page.enable", "Runtime.enable", "Network.enable"} {
 		if err := b.ws.call(ctx, b.sessionID, method, nil, nil); err != nil {
 			return fmt.Errorf("%s: %w", method, err)
 		}
 	}
+	b.activatePage(ctx)
 	return nil
 }
 
@@ -291,6 +375,7 @@ func (b *Browser) navigate(ctx context.Context, target string) error {
 	if err := b.ensurePage(ctx); err != nil {
 		return err
 	}
+	b.activatePage(ctx)
 	if err := b.ws.call(ctx, b.sessionID, "Page.navigate", map[string]any{"url": target}, nil); err != nil {
 		return fmt.Errorf("navigate %s: %w", target, err)
 	}
@@ -302,7 +387,7 @@ func (b *Browser) navigate(ctx context.Context, target string) error {
 			var out string
 			if json.Unmarshal(raw, &out) == nil {
 				ready, href, ok := strings.Cut(out, "|")
-				if ok && ready == "complete" && strings.HasPrefix(href, "http") {
+				if ok && navigated(ready, href) {
 					return nil
 				}
 			}
@@ -310,6 +395,14 @@ func (b *Browser) navigate(ctx context.Context, target string) error {
 		time.Sleep(250 * time.Millisecond)
 	}
 	return fmt.Errorf("page did not finish loading: %s", target)
+}
+
+// navigated reports whether an evaluated "readyState|href" value means the new
+// document committed to an http(s) URL. The messenger SPA can stay
+// "interactive" indefinitely while long-lived resources load, so interactive
+// is accepted once the document is no longer the previous about:blank page.
+func navigated(ready, href string) bool {
+	return (ready == "interactive" || ready == "complete") && strings.HasPrefix(href, "http")
 }
 
 // eval runs one JavaScript expression in the page and returns the JSON value.
@@ -347,6 +440,28 @@ func (b *Browser) eval(ctx context.Context, expr string) (json.RawMessage, error
 		return nil, fmt.Errorf("page script failed: %s", msg)
 	}
 	return out.Result.Value, nil
+}
+
+// waitForJS polls expr until it evaluates to "true" or timeout elapses.
+func (b *Browser) waitForJS(ctx context.Context, expr string, timeout time.Duration) (bool, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		raw, err := b.eval(ctx, expr)
+		if err != nil {
+			return false, err
+		}
+		if strings.TrimSpace(string(raw)) == `"true"` {
+			return true, nil
+		}
+		if !time.Now().Before(deadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(domPollInterval):
+		}
+	}
 }
 
 func (b *Browser) currentHref(ctx context.Context) string {
@@ -431,9 +546,11 @@ func (b *Browser) LoggedIn(ctx context.Context) (bool, error) {
 	return strings.TrimSpace(string(raw)) == `"true"`, nil
 }
 
-// Login opens Feishu's login page in the owned browser window.
+// Login opens the configured messenger page in the owned browser window.
+// Feishu redirects to its login page when there is no session and loads the
+// messenger directly when the profile still has a valid session cookie.
 func (b *Browser) Login(ctx context.Context) error {
-	target, err := loginPageURL(b.state)
+	target, err := requireMessengerURL(b.state)
 	if err != nil {
 		return err
 	}
@@ -475,6 +592,7 @@ func (b *Browser) Close() error {
 		_ = cmd.Process.Kill()
 		<-done
 	}
+	clearDevToolsPort(b.profile)
 	return nil
 }
 

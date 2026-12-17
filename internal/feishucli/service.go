@@ -19,8 +19,9 @@ type Service struct {
 	lastFetch  time.Time
 }
 
-// NewService wires one Feishu daemon. The browser starts lazily on login,
-// chats or messages, so a daemon that only answers status runs no Chrome.
+// NewService wires one Feishu daemon. The browser starts lazily on prepare,
+// login, chats, messages or send, so a daemon that only answers status runs
+// no Chrome.
 func NewService(state State, logf func(string, ...any)) *Service {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -68,9 +69,47 @@ func (s *Service) Status(ctx context.Context) Status {
 	if logged {
 		st.Message = "logged in"
 	} else {
-		st.Message = "not logged in; run `golder-feishu login`"
+		st.Message = "not logged in; run `golder-feishu login` or press l in the TUI"
 	}
 	return st
+}
+
+// Prepare starts the browser when needed and puts the tab on the messenger
+// URL unless it is on a Feishu login page (an in-progress login is never
+// interrupted), then returns the resulting status. The TUI calls it at startup
+// so a fresh daemon with a saved Chrome profile restores the signed-in
+// messenger instead of reporting "browser not started".
+func (s *Service) Prepare(ctx context.Context) (Status, error) {
+	if _, err := requireMessengerURL(s.state); err != nil {
+		return s.Status(ctx), err
+	}
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return s.Status(ctx), err
+	}
+	if err := b.ensureMessenger(ctx); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), err
+	}
+	// Give the SPA a moment to render the messenger view (or redirect to the
+	// login page) so the startup status is accurate.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if logged, err := b.LoggedIn(ctx); err == nil && logged {
+			break
+		}
+		if isFeishuLoginPage(b.currentHref(ctx)) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return s.Status(ctx), ctx.Err()
+		case <-time.After(domPollInterval):
+		}
+	}
+	return s.Status(ctx), nil
 }
 
 func (s *Service) ensureBrowser(ctx context.Context) (*Browser, error) {
@@ -95,17 +134,30 @@ func (s *Service) dropBrowser() {
 }
 
 func (s *Service) requireLoggedIn(ctx context.Context, b *Browser) error {
-	logged, err := b.LoggedIn(ctx)
-	if err != nil {
-		if isConnectionError(err) {
-			s.dropBrowser()
+	// The SPA renders the messenger view asynchronously after document load;
+	// retry briefly so a navigation followed immediately by chats/messages does
+	// not fail on a not-yet-rendered page. Login pages fail fast.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		logged, err := b.LoggedIn(ctx)
+		if err != nil {
+			if isConnectionError(err) {
+				s.dropBrowser()
+			}
+			return err
 		}
-		return err
+		if logged {
+			return nil
+		}
+		if isFeishuLoginPage(b.currentHref(ctx)) || !time.Now().Before(deadline) {
+			return ErrLoginRequired
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(domPollInterval):
+		}
 	}
-	if !logged {
-		return ErrLoginRequired
-	}
-	return nil
 }
 
 // requireMessengerAndLogin returns the tab to the messenger page when it is on

@@ -75,7 +75,7 @@ func newTUI(ctx context.Context, state State) *TUI {
 }
 
 func (m *TUI) Init() tea.Cmd {
-	return tea.Batch(m.refreshStatus(), tickTUI())
+	return tea.Batch(m.prepare(), tickTUI())
 }
 
 func tickTUI() tea.Cmd {
@@ -86,6 +86,16 @@ func (m *TUI) refreshStatus() tea.Cmd {
 	return func() tea.Msg {
 		var st Status
 		err := CallOnce(m.ctx, m.state, "status", nil, &st)
+		return tuiStatusMsg{st: st, er: err}
+	}
+}
+
+// prepare starts the browser and restores the messenger tab when `up` starts a
+// fresh daemon (the previous daemon's Chrome was closed on exit).
+func (m *TUI) prepare() tea.Cmd {
+	return func() tea.Msg {
+		var st Status
+		err := CallOnce(m.ctx, m.state, "prepare", nil, &st)
 		return tuiStatusMsg{st: st, er: err}
 	}
 }
