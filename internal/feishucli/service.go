@@ -40,13 +40,16 @@ func (s *Service) Status(ctx context.Context) Status {
 	st := Status{
 		Profile:   s.profilePath(),
 		ChatCount: s.lastChats,
-		URL:       messengerURL(),
+		URL:       MessengerURL(s.state),
 	}
 	if !s.lastFetch.IsZero() {
 		st.LastFetched = s.lastFetch.Format(time.RFC3339)
 	}
 	if s.browser == nil {
 		st.Message = "browser not started; run `golder-feishu login`"
+		if st.URL == "" {
+			st.Message = "no messenger URL configured; run `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` or set GOLDER_FEISHU_URL"
+		}
 		if s.browserErr != "" {
 			st.BrowserErr = s.browserErr
 		}
@@ -201,6 +204,9 @@ func (s *Service) Send(ctx context.Context, chatIndex int, text string) (Sent, e
 // Login opens the Feishu login page in the owned Chrome window. The caller
 // polls Status until the person finishes logging in (QR code / password + 2FA).
 func (s *Service) Login(ctx context.Context) (Status, error) {
+	if _, err := requireMessengerURL(s.state); err != nil {
+		return s.Status(ctx), err
+	}
 	b, err := s.ensureBrowser(ctx)
 	if err != nil {
 		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err

@@ -18,31 +18,71 @@ import (
 )
 
 const (
-	defaultMessengerURL = "https://example.feishu.cn/next/messenger/"
-	chromeStartTimeout  = 20 * time.Second
+	chromeStartTimeout = 20 * time.Second
+	// messengerURLFile stores the private tenant URL inside the state
+	// directory; the tenant subdomain is never hard-coded in this repository.
+	messengerURLFile = "messenger_url"
 )
 
 // ErrLoginRequired means the browser profile has no Feishu web session.
 var ErrLoginRequired = errors.New("not logged in to Feishu web: run `golder-feishu login` and finish in the browser window")
 
-// messengerURL is the web messenger page; GOLDER_FEISHU_URL overrides the
-// tenant domain when a different Feishu tenant is used.
-func messengerURL() string {
+// MessengerURL returns the configured Feishu web messenger URL. Tenant
+// subdomains are private, so the URL is never hard-coded: it comes from
+// GOLDER_FEISHU_URL or from the state directory's messenger_url file written
+// by `golder-feishu login -url ...`.
+func MessengerURL(state State) string {
 	if v := strings.TrimSpace(os.Getenv("GOLDER_FEISHU_URL")); v != "" {
 		return v
 	}
-	return defaultMessengerURL
-}
-
-func feishuBase() string {
-	u, err := url.Parse(messengerURL())
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "https://example.feishu.cn"
+	if state.Dir != "" {
+		if b, err := os.ReadFile(filepath.Join(state.Dir, messengerURLFile)); err == nil {
+			return strings.TrimSpace(string(b))
+		}
 	}
-	return u.Scheme + "://" + u.Host
+	return ""
 }
 
-func loginPageURL() string { return feishuBase() + "/login" }
+// ValidMessengerURL reports whether raw is an https Feishu messenger URL.
+func ValidMessengerURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "feishu.cn" && !strings.HasSuffix(host, ".feishu.cn") {
+		return false
+	}
+	return strings.Contains(strings.ToLower(u.Path), "/messenger")
+}
+
+// SaveMessengerURL stores the tenant messenger URL in the state directory.
+func SaveMessengerURL(state State, raw string) error {
+	raw = strings.TrimSpace(raw)
+	if !ValidMessengerURL(raw) {
+		return fmt.Errorf("invalid messenger URL %q: want https://<tenant>.feishu.cn/next/messenger/", raw)
+	}
+	return os.WriteFile(filepath.Join(state.Dir, messengerURLFile), []byte(raw+"\n"), 0o600)
+}
+
+func requireMessengerURL(state State) (string, error) {
+	if u := MessengerURL(state); u != "" {
+		return u, nil
+	}
+	return "", fmt.Errorf("no messenger URL configured: run `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` or set GOLDER_FEISHU_URL")
+}
+
+func loginPageURL(state State) (string, error) {
+	messenger, err := requireMessengerURL(state)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(messenger)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("invalid messenger URL %q", messenger)
+	}
+	return u.Scheme + "://" + u.Host + "/login", nil
+}
 
 // Browser owns one headed Chrome process and one page target. It drives the
 // real Feishu web messenger over CDP so the SPA's own session and protocol do
@@ -367,7 +407,11 @@ func (b *Browser) ensureMessenger(ctx context.Context) error {
 	if !messengerNavigationNeeded(b.currentHref(ctx)) {
 		return nil
 	}
-	return b.navigate(ctx, messengerURL())
+	target, err := requireMessengerURL(b.state)
+	if err != nil {
+		return err
+	}
+	return b.navigate(ctx, target)
 }
 
 // LoggedIn reports whether the page is on a loaded messenger view rather than
@@ -389,7 +433,11 @@ func (b *Browser) LoggedIn(ctx context.Context) (bool, error) {
 
 // Login opens Feishu's login page in the owned browser window.
 func (b *Browser) Login(ctx context.Context) error {
-	return b.navigate(ctx, loginPageURL())
+	target, err := loginPageURL(b.state)
+	if err != nil {
+		return err
+	}
+	return b.navigate(ctx, target)
 }
 
 // Open navigates the tab to another Feishu page.

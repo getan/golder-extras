@@ -8,13 +8,13 @@ is involved.
 ## First run
 
 ```sh
-golder-feishu login   # opens a dedicated headed Chrome/Chromium profile; finish Feishu login
+golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/
 golder-feishu up
 ```
 
-The default page is `https://example.feishu.cn/next/messenger/`;
-`GOLDER_FEISHU_URL` overrides the tenant URL and `GOLDER_FEISHU_CHROME`
-overrides the browser binary.
+The tenant messenger URL is never hard-coded: pass it once with `-url` (saved
+0600 under the state directory) or set `GOLDER_FEISHU_URL` in the environment.
+`GOLDER_FEISHU_CHROME` overrides the browser binary.
 
 ## TUI
 

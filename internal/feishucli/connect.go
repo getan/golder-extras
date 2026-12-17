@@ -72,6 +72,11 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 		if err := os.MkdirAll(targetDir, 0o700); err != nil {
 			return err
 		}
+		if state.Dir != "" && state.Dir != targetDir {
+			if err := seedMessengerURL(state.Dir, targetDir); err != nil {
+				return err
+			}
+		}
 	}
 
 	mcpArgs := []string{"mcp"}
@@ -110,4 +115,25 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 	}
 	fmt.Fprintln(out, "connected: Golder now sees this daemon as mcp:feishu (takes effect in new sessions)")
 	return nil
+}
+
+// seedMessengerURL copies a configured messenger_url file into the extension's
+// private state directory, so a tenant URL configured before connect keeps
+// working after the CLI switches to the shared extension state. A missing
+// source is not an error.
+func seedMessengerURL(srcDir, dstDir string) error {
+	if srcDir == "" || dstDir == "" || srcDir == dstDir {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(srcDir, messengerURLFile))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if strings.TrimSpace(string(b)) == "" {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(dstDir, messengerURLFile), b, 0o600)
 }

@@ -254,7 +254,7 @@ with `confirm_id`. `GOLDER_XHS_CHROME` overrides the browser binary.
 **Feishu**
 
 ```sh
-golder-feishu login   # opens a headed Chrome/Chromium window; finish Feishu login
+golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/  # opens Chrome; finish login
 golder-feishu up
 ```
 
@@ -264,8 +264,9 @@ visible conversation list and messages from the page DOM and sends messages by
 typing into the composer and pressing Enter, so the web client's own session and
 protocol do the work. `j`/`k` move conversations, `enter` opens one, `i`
 composes a message, `r` refreshes, `l` reopens the login page, `q` exits.
-`GOLDER_FEISHU_URL` overrides the default
-`https://example.feishu.cn/next/messenger/`; `GOLDER_FEISHU_CHROME`
+The tenant messenger URL is required and never hard-coded: pass it once with
+`golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` (saved
+0600 in the state directory) or set `GOLDER_FEISHU_URL`. `GOLDER_FEISHU_CHROME`
 overrides the browser binary. `golder-feishu dump` saves the page HTML for
 selector tuning. MCP exposes `feishu_status`, `feishu_chats`, `feishu_messages`
 and `feishu_send` (confirmation ticket first).

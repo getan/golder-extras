@@ -60,6 +60,7 @@ func run(args []string, out, errOut io.Writer) error {
 	version := fs.Bool("version", false, "print the version")
 	chat := fs.Int("chat", 0, "for messages/send: conversation index from `chats`")
 	outPath := fs.String("out", "", "for dump: where to save the page HTML")
+	urlFlag := fs.String("url", "", "for login: Feishu tenant messenger URL (saved to the state directory)")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(reorderFlags(rest)); err != nil {
 		return err
@@ -89,7 +90,7 @@ func run(args []string, out, errOut io.Writer) error {
 
 	switch command {
 	case "login":
-		return login(ctx, state, out)
+		return login(ctx, state, out, *urlFlag)
 	case "daemon":
 		logFile, err := os.OpenFile(state.Log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 		if err != nil {
@@ -211,7 +212,16 @@ func run(args []string, out, errOut io.Writer) error {
 	}
 }
 
-func login(ctx context.Context, state feishucli.State, out io.Writer) error {
+func login(ctx context.Context, state feishucli.State, out io.Writer, rawURL string) error {
+	if rawURL = strings.TrimSpace(rawURL); rawURL != "" {
+		if err := feishucli.SaveMessengerURL(state, rawURL); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "messenger URL saved to the state directory")
+	}
+	if feishucli.MessengerURL(state) == "" {
+		return fmt.Errorf("no messenger URL configured: run `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` or set GOLDER_FEISHU_URL")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -360,7 +370,7 @@ func usage(out io.Writer) {
 
   golder-feishu up          start the daemon, then open the TUI
   golder-feishu ui          attach to a running daemon
-  golder-feishu login       open Chrome to log in to Feishu web
+  golder-feishu login [-url <tenant-url>]  open Chrome to log in to Feishu web
   golder-feishu chats       list the visible conversations
   golder-feishu messages [-chat N]  print one conversation's messages
   golder-feishu send [-chat N] <text>  send a message (confirmed in this CLI)
@@ -375,8 +385,9 @@ func usage(out io.Writer) {
   golder-feishu mcp         run the stdio MCP server
 
 The daemon owns a dedicated headed Chrome profile under the state directory.
-GOLDER_FEISHU_URL overrides the default messenger URL
-(https://example.feishu.cn/next/messenger/); GOLDER_FEISHU_CHROME
-overrides the browser binary. TUI: j/k conversations, enter open, i compose,
-r refresh, l login, q exits.`)
+The tenant messenger URL is never hard-coded: pass it once with
+'golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/' (saved
+0600 in the state directory) or set GOLDER_FEISHU_URL.
+GOLDER_FEISHU_CHROME overrides the browser binary. TUI: j/k conversations,
+enter open, i compose, r refresh, l login, q exits.`)
 }

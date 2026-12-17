@@ -62,6 +62,7 @@ func TestDaemonStatusRPCWithoutBrowser(t *testing.T) {
 
 func TestServiceStatusWithoutBrowser(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("GOLDER_FEISHU_URL", "")
 	svc := NewService(State{Dir: dir}, nil)
 	st := svc.Status(context.Background())
 	if st.Browser || st.LoggedIn {
@@ -70,8 +71,16 @@ func TestServiceStatusWithoutBrowser(t *testing.T) {
 	if st.Profile == "" {
 		t.Fatal("status must report the profile path")
 	}
-	if st.URL == "" {
-		t.Fatal("status must report the messenger URL")
+	if st.URL != "" {
+		t.Fatalf("status URL without configuration = %q, want empty", st.URL)
+	}
+	if !strings.Contains(st.Message, "messenger URL") {
+		t.Fatalf("status must explain how to configure the messenger URL: %q", st.Message)
+	}
+	t.Setenv("GOLDER_FEISHU_URL", "https://example.feishu.cn/next/messenger/")
+	st = svc.Status(context.Background())
+	if st.URL != "https://example.feishu.cn/next/messenger/" {
+		t.Fatalf("status URL = %q", st.URL)
 	}
 }
 
