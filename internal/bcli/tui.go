@@ -41,6 +41,9 @@ type TUI struct {
 	typing bool
 	msg    string
 	err    error
+	// errTicks counts how many 2s status ticks the current error stays on
+	// screen. A successful status poll must not clear an action error early.
+	errTicks int
 
 	// recPage is the last recommendation page loaded; morePending guards
 	// against firing several page loads while one is still in flight.
@@ -93,6 +96,10 @@ type tickMsg time.Time
 func tick() tea.Cmd {
 	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
+
+// errorVisibleTicks keeps an error visible for about 10 seconds (5 * 2s ticks),
+// which gives enough time to read it or take a screenshot.
+const errorVisibleTicks = 5
 
 // RunTUI starts the full-screen client.
 func RunTUI(ctx context.Context, state State) error {
@@ -272,21 +279,40 @@ func (m *TUI) setView(v int) {
 	m.query.Blur()
 }
 
+func (m *TUI) showErr(err error) {
+	m.err, m.msg = err, ""
+	if err != nil {
+		m.errTicks = errorVisibleTicks
+	} else {
+		m.errTicks = 0
+	}
+}
+
+func (m *TUI) clearErr() {
+	m.err = nil
+	m.errTicks = 0
+}
+
 func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
 	case statusMsg:
-		m.status, m.err = msg.st, msg.er
+		m.status = msg.st
+		// A successful status poll must not wipe an action error; the 2s tick
+		// used to clear a click-play failure before it could be read.
+		if msg.er != nil {
+			m.showErr(msg.er)
+		}
 		return m, nil
 	case listMsg:
 		if msg.er != nil {
-			m.err, m.msg = msg.er, ""
+			m.showErr(msg.er)
 			m.morePending = false
 			return m, nil
 		}
-		m.err = nil
+		m.clearErr()
 		if msg.append {
 			m.morePending = false
 			if msg.view == viewRecommend && msg.page > m.recPage {
@@ -307,9 +333,9 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case actionMsg:
 		m.status = msg.st
 		if msg.er != nil {
-			m.err, m.msg = msg.er, ""
+			m.showErr(msg.er)
 		} else {
-			m.err = nil
+			m.clearErr()
 			m.msg = ""
 		}
 		return m, m.refreshStatus()
@@ -319,22 +345,30 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, msg.exec
 	case playStartedMsg:
 		m.status.Now = &msg.res.Now
-		m.err = nil
+		m.clearErr()
 		m.msg = fmt.Sprintf("播放中：%s", TitleFor(msg.res.Now))
 		return m, m.refreshStatus()
 	case playFailedMsg:
-		m.err, m.msg = msg.er, ""
+		m.showErr(msg.er)
 		return m, nil
 	case playDoneMsg:
 		m.status.Now = &msg.now
 		if msg.er != nil {
-			m.err, m.msg = msg.er, ""
+			m.showErr(msg.er)
 		} else {
-			m.err = nil
+			m.clearErr()
 			m.msg = "已停止"
 		}
 		return m, m.refreshStatus()
 	case tickMsg:
+		if m.err != nil {
+			if m.errTicks > 0 {
+				m.errTicks--
+			}
+			if m.errTicks == 0 {
+				m.err = nil
+			}
+		}
 		return m, tea.Batch(m.refreshStatus(), tick())
 	case tea.KeyMsg:
 		return m.key(msg)

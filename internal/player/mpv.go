@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -24,15 +25,29 @@ type mpvBackend struct {
 
 	path   string
 	socket string
-	cmd    *exec.Cmd
-	conn   net.Conn
-	enc    *json.Encoder
-	r      *bufio.Reader
+	opts   Options
+
+	// startMu serializes (re)starting mpv. mu guards the connection and the
+	// process that owns it.
+	startMu sync.Mutex
 
 	mu      sync.Mutex
 	nextID  int
 	pending map[int]chan error
-	closed  bool
+	// closed means Close was called: this backend is finished and must not
+	// start another mpv.
+	closed bool
+	// dead means the current mpv exited (the person closed its window, or it
+	// crashed); the next Play starts a fresh one instead of writing to a
+	// broken socket forever.
+	dead bool
+	// gen increments for every mpv process started. A watcher or reader from
+	// an older generation must not mark the current one dead.
+	gen    int
+	cmd    *exec.Cmd
+	conn   net.Conn
+	enc    *json.Encoder
+	exited chan struct{}
 }
 
 func newMPV(ctx context.Context, path, socketHint string, opts Options) (*mpvBackend, error) {
@@ -40,38 +55,141 @@ func newMPV(ctx context.Context, path, socketHint string, opts Options) (*mpvBac
 	if socket == "" {
 		socket = filepath.Join(os.TempDir(), fmt.Sprintf("golder-netease-%d.sock", os.Getpid()))
 	}
-	_ = os.Remove(socket)
-	cmd := exec.Command(path, mpvStartArgs(socket, opts)...)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start mpv: %w", err)
-	}
-	p := &mpvBackend{shared: newShared(), path: path, socket: socket, cmd: cmd,
+	p := &mpvBackend{shared: newShared(), path: path, socket: socket, opts: opts,
 		pending: map[int]chan error{}}
+	if err := p.startMPV(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// startMPV launches a fresh mpv on the backend's socket and connects to it.
+// It is the one place a process is spawned. When the previous player is gone
+// (the person closed its window, or it crashed), the next Play comes through
+// here and gets a working player instead of failing on a dead socket.
+func (p *mpvBackend) startMPV(ctx context.Context) error {
+	p.startMu.Lock()
+	defer p.startMu.Unlock()
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return fmt.Errorf("mpv is closed")
+	}
+	live := !p.dead && p.cmd != nil
+	p.mu.Unlock()
+	if live {
+		return nil
+	}
+
+	_ = os.Remove(p.socket)
+	cmd := exec.Command(p.path, mpvStartArgs(p.socket, p.opts)...)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start mpv: %w", err)
+	}
 
 	// mpv may take a moment to create the socket; poll briefly rather than
 	// sleeping a fixed amount that is either too short or too slow.
 	deadline := time.Now().Add(5 * time.Second)
 	var conn net.Conn
 	for time.Now().Before(deadline) {
-		if c, err := net.Dial("unix", socket); err == nil {
+		if c, err := net.Dial("unix", p.socket); err == nil {
 			conn = c
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	if conn == nil {
 		_ = cmd.Process.Kill()
-		return nil, fmt.Errorf("mpv did not open its IPC socket")
+		_ = cmd.Wait()
+		return fmt.Errorf("mpv did not open its IPC socket")
 	}
+	exited := make(chan struct{})
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		_ = conn.Close()
+		_ = cmd.Process.Kill()
+		go func() { _ = cmd.Wait() }()
+		return fmt.Errorf("mpv is closed")
+	}
+	p.gen++
+	gen := p.gen
+	p.cmd = cmd
 	p.conn = conn
 	p.enc = json.NewEncoder(conn)
-	p.r = bufio.NewReader(conn)
-	go p.readLoop()
+	p.dead = false
+	p.exited = exited
+	p.mu.Unlock()
+
+	go p.readLoop(bufio.NewReader(conn), gen)
+	go p.watch(cmd, gen, exited)
 	// Track position for the lyric panel. observe_property is a one-time
 	// subscription; mpv then pushes time-pos as it changes.
 	go func() { _ = p.command(context.Background(), "observe_property", 1, "time-pos") }()
 	go func() { _ = p.command(context.Background(), "observe_property", 2, "duration") }()
-	return p, nil
+	return nil
+}
+
+// watch reaps the child and marks its generation dead when it exits. The
+// watcher owns Wait; no other caller may wait on the same child.
+func (p *mpvBackend) watch(cmd *exec.Cmd, gen int, exited chan struct{}) {
+	err := cmd.Wait()
+	close(exited)
+	p.fail(gen, err)
+}
+
+// fail marks the current mpv generation dead and wakes everyone waiting on it.
+// A stale reader or old process (gen mismatch) must not touch the new one
+// after a restart.
+func (p *mpvBackend) fail(gen int, cause error) {
+	p.mu.Lock()
+	if gen != p.gen || p.closed || p.dead {
+		p.mu.Unlock()
+		return
+	}
+	p.dead = true
+	conn := p.conn
+	msg := "mpv exited"
+	if cause != nil {
+		msg += ": " + cause.Error()
+	}
+	err := errors.New(msg)
+	for id, ch := range p.pending {
+		select {
+		case ch <- err:
+		default:
+		}
+		delete(p.pending, id)
+	}
+	// Set stopped before unlocking so nobody sees dead with stale state.
+	// A closed window is not a finished track: no EventEnded here, which would
+	// make netease auto-advance and respawn mpv in a loop.
+	p.setState(StateStopped)
+	p.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+// alive reports whether the current mpv is still usable.
+func (p *mpvBackend) alive() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.closed && !p.dead
+}
+
+// stale reports whether a reader belongs to an older generation.
+func (p *mpvBackend) stale(gen int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return gen != p.gen || p.closed
 }
 
 // mpvStartArgs builds the command line. Video mode opens mpv's own window
@@ -125,33 +243,55 @@ func (p *mpvBackend) command(ctx context.Context, args ...any) error {
 		p.mu.Unlock()
 		return fmt.Errorf("mpv is closed")
 	}
+	if p.dead {
+		p.mu.Unlock()
+		return fmt.Errorf("mpv exited")
+	}
 	p.nextID++
 	id := p.nextID
 	ch := make(chan error, 1)
 	p.pending[id] = ch
 	enc := p.enc
-	p.mu.Unlock()
-
+	gen := p.gen
 	if err := enc.Encode(map[string]any{"command": args, "request_id": id}); err != nil {
+		delete(p.pending, id)
+		p.mu.Unlock()
+		p.fail(gen, err)
 		return fmt.Errorf("mpv command: %w", err)
 	}
+	p.mu.Unlock()
+
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
+		p.dropPending(id)
 		return ctx.Err()
 	case err := <-ch:
 		return err
-	case <-time.After(10 * time.Second):
+	case <-timer.C:
+		p.dropPending(id)
 		return fmt.Errorf("mpv did not answer %v", args)
 	}
+}
+
+func (p *mpvBackend) dropPending(id int) {
+	p.mu.Lock()
+	delete(p.pending, id)
+	p.mu.Unlock()
 }
 
 // readLoop consumes replies and events. Events are what make this a player
 // rather than a fire-and-forget launcher: end-of-file is the only signal that a
 // track finished, and pause state is echoed back after every command.
-func (p *mpvBackend) readLoop() {
+func (p *mpvBackend) readLoop(r *bufio.Reader, gen int) {
 	for {
-		line, err := p.r.ReadBytes('\n')
+		line, err := r.ReadBytes('\n')
 		if err != nil {
+			p.fail(gen, err)
+			return
+		}
+		if p.stale(gen) {
 			return
 		}
 		var msg struct {
@@ -222,6 +362,39 @@ func (p *mpvBackend) Play(ctx context.Context, t Track) error {
 	if t.URL == "" {
 		return fmt.Errorf("track %d has no playable URL", t.ID)
 	}
+	if err := p.ensureLive(ctx); err != nil {
+		return err
+	}
+	if err := p.load(ctx, t); err != nil {
+		if p.alive() || ctx.Err() != nil {
+			return err
+		}
+		// mpv died while the load was in flight: one fresh attempt.
+		if rerr := p.startMPV(ctx); rerr != nil {
+			return rerr
+		}
+		return p.load(ctx, t)
+	}
+	return nil
+}
+
+// ensureLive starts a fresh mpv after the previous one exited.
+func (p *mpvBackend) ensureLive(ctx context.Context) error {
+	p.mu.Lock()
+	closed, dead := p.closed, p.dead
+	p.mu.Unlock()
+	if closed {
+		return fmt.Errorf("mpv is closed")
+	}
+	if !dead {
+		return nil
+	}
+	return p.startMPV(ctx)
+}
+
+// load asks mpv to replace its playlist with the track and attach a separate
+// DASH audio stream when present.
+func (p *mpvBackend) load(ctx context.Context, t Track) error {
 	if err := p.command(ctx, "loadfile", t.URL, "replace"); err != nil {
 		return err
 	}
@@ -232,6 +405,9 @@ func (p *mpvBackend) Play(ctx context.Context, t Track) error {
 		var err error
 		for i := 0; i < 10; i++ {
 			if err = p.command(ctx, "audio-add", t.Audio); err == nil {
+				break
+			}
+			if !p.alive() {
 				break
 			}
 			select {
@@ -273,6 +449,11 @@ func (p *mpvBackend) Resume(ctx context.Context) error {
 
 func (p *mpvBackend) Stop(ctx context.Context) error {
 	if err := p.command(ctx, "stop"); err != nil {
+		if !p.alive() {
+			// The player is already gone; stopping it is a no-op.
+			p.setState(StateStopped)
+			return nil
+		}
 		return err
 	}
 	p.setState(StateStopped)
@@ -309,24 +490,34 @@ func (p *mpvBackend) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.dead = true
+	conn := p.conn
+	cmd := p.cmd
+	exited := p.exited
+	errClosed := fmt.Errorf("mpv is closed")
+	for id, ch := range p.pending {
+		select {
+		case ch <- errClosed:
+		default:
+		}
+		delete(p.pending, id)
+	}
 	p.mu.Unlock()
 
-	if p.conn != nil {
-		_ = p.conn.Close()
+	if conn != nil {
+		_ = conn.Close()
 	}
-	if p.cmd != nil && p.cmd.Process != nil {
+	if cmd != nil && cmd.Process != nil {
 		// Ask mpv to quit, then stop waiting for a clean exit: quitting is a
 		// courtesy, not a requirement for a child we started.
-		_ = p.cmd.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() {
-			_ = p.cmd.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			_ = p.cmd.Process.Kill()
+		_ = cmd.Process.Signal(os.Interrupt)
+		if exited != nil {
+			select {
+			case <-exited:
+			case <-time.After(2 * time.Second):
+				_ = cmd.Process.Kill()
+				<-exited
+			}
 		}
 	}
 	_ = os.Remove(p.socket)
