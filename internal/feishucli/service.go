@@ -105,13 +105,27 @@ func (s *Service) requireLoggedIn(ctx context.Context, b *Browser) error {
 	return nil
 }
 
+// requireMessengerAndLogin returns the tab to the messenger page when it is on
+// an unrelated page (login pages are left alone), then verifies the messenger
+// view is loaded and signed in. Status polling never calls it: Status stays
+// read-only and must not navigate while a login is in progress.
+func (s *Service) requireMessengerAndLogin(ctx context.Context, b *Browser) error {
+	if err := b.ensureMessenger(ctx); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return err
+	}
+	return s.requireLoggedIn(ctx, b)
+}
+
 // Chats reads the visible conversation list from the messenger page.
 func (s *Service) Chats(ctx context.Context) (ChatListResult, error) {
 	b, err := s.ensureBrowser(ctx)
 	if err != nil {
 		return ChatListResult{}, err
 	}
-	if err := s.requireLoggedIn(ctx, b); err != nil {
+	if err := s.requireMessengerAndLogin(ctx, b); err != nil {
 		return ChatListResult{}, err
 	}
 	chats, err := b.FetchChats(ctx)
@@ -136,7 +150,7 @@ func (s *Service) Messages(ctx context.Context, chatIndex int) (MessagesResult, 
 	if err != nil {
 		return MessagesResult{}, err
 	}
-	if err := s.requireLoggedIn(ctx, b); err != nil {
+	if err := s.requireMessengerAndLogin(ctx, b); err != nil {
 		return MessagesResult{}, err
 	}
 	label := fmt.Sprintf("#%d", chatIndex)
@@ -172,7 +186,7 @@ func (s *Service) Send(ctx context.Context, chatIndex int, text string) (Sent, e
 	if err != nil {
 		return Sent{}, err
 	}
-	if err := s.requireLoggedIn(ctx, b); err != nil {
+	if err := s.requireMessengerAndLogin(ctx, b); err != nil {
 		return Sent{}, err
 	}
 	if err := b.SendMessage(ctx, chatIndex, text); err != nil {

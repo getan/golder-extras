@@ -319,22 +319,66 @@ func (b *Browser) currentHref(ctx context.Context) string {
 	return href
 }
 
-// ensureMessenger puts the page on the messenger URL when it is elsewhere.
+// isFeishuLoginPage reports whether href is a Feishu authentication page
+// (accounts/passport host or login/passport path). Navigation must never
+// interrupt such a page: a status poll while the person is logging in would
+// otherwise send the tab back to the messenger URL, which redirects to the
+// login page again and makes the page refresh every two seconds.
+func isFeishuLoginPage(href string) bool {
+	u, err := url.Parse(strings.TrimSpace(href))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "accounts.feishu.cn" || host == "passport.feishu.cn" ||
+		strings.HasSuffix(host, ".accounts.feishu.cn") {
+		return true
+	}
+	p := strings.ToLower(u.Path)
+	return strings.HasPrefix(p, "/login") ||
+		strings.HasPrefix(p, "/passport") ||
+		strings.HasPrefix(p, "/accounts/")
+}
+
+// messengerNavigationNeeded reports whether the page should be sent to the
+// messenger URL before reading chats or messages. Login pages and pages
+// already on the messenger path are left alone. Only the URL path is checked,
+// so a login URL carrying a percent-encoded redirect_uri (for example
+// redirect_uri=...%2Fnext%2Fmessenger%2F...) is not mistaken for the messenger.
+func messengerNavigationNeeded(href string) bool {
+	if isFeishuLoginPage(href) {
+		return false
+	}
+	if u, err := url.Parse(strings.TrimSpace(href)); err == nil {
+		if strings.Contains(strings.ToLower(u.Path), "/messenger") {
+			return false
+		}
+	}
+	return true
+}
+
+// ensureMessenger puts the page on the messenger URL when it is elsewhere. It
+// never navigates away from a Feishu login page, so an in-progress login is
+// not interrupted.
 func (b *Browser) ensureMessenger(ctx context.Context) error {
 	if err := b.ensurePage(ctx); err != nil {
 		return err
 	}
-	if strings.Contains(b.currentHref(ctx), "/messenger") {
+	if !messengerNavigationNeeded(b.currentHref(ctx)) {
 		return nil
 	}
 	return b.navigate(ctx, messengerURL())
 }
 
 // LoggedIn reports whether the page is on a loaded messenger view rather than
-// the login or passport page. It is a DOM check, not an API call.
+// the login or passport page. It is a read-only DOM check: it never navigates,
+// so polling status during login cannot refresh the login page.
 func (b *Browser) LoggedIn(ctx context.Context) (bool, error) {
-	if err := b.ensureMessenger(ctx); err != nil {
+	if err := b.ensurePage(ctx); err != nil {
 		return false, err
+	}
+	if isFeishuLoginPage(b.currentHref(ctx)) {
+		return false, nil
 	}
 	raw, err := b.eval(ctx, messengerReadyJS)
 	if err != nil {
