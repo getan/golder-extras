@@ -1,0 +1,247 @@
+package feishucli
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Service owns the browser and answers the daemon's RPC methods.
+type Service struct {
+	state   State
+	logf    func(string, ...any)
+	browser *Browser
+
+	browserErr string
+	lastChats  int
+	lastFetch  time.Time
+}
+
+// NewService wires one Feishu daemon. The browser starts lazily on login,
+// chats or messages, so a daemon that only answers status runs no Chrome.
+func NewService(state State, logf func(string, ...any)) *Service {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &Service{state: state, logf: logf}
+}
+
+func (s *Service) profilePath() string {
+	if s.browser != nil {
+		return s.browser.Profile()
+	}
+	return filepath.Join(s.state.Dir, "chrome-profile")
+}
+
+// Status reports the local session and browser state without starting Chrome.
+func (s *Service) Status(ctx context.Context) Status {
+	st := Status{
+		Profile:   s.profilePath(),
+		ChatCount: s.lastChats,
+		URL:       messengerURL(),
+	}
+	if !s.lastFetch.IsZero() {
+		st.LastFetched = s.lastFetch.Format(time.RFC3339)
+	}
+	if s.browser == nil {
+		st.Message = "browser not started; run `golder-feishu login`"
+		if s.browserErr != "" {
+			st.BrowserErr = s.browserErr
+		}
+		return st
+	}
+	st.Browser = true
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	logged, err := s.browser.LoggedIn(cctx)
+	if err != nil {
+		st.BrowserErr = err.Error()
+		st.Message = "browser connection error"
+		return st
+	}
+	st.LoggedIn = logged
+	if logged {
+		st.Message = "logged in"
+	} else {
+		st.Message = "not logged in; run `golder-feishu login`"
+	}
+	return st
+}
+
+func (s *Service) ensureBrowser(ctx context.Context) (*Browser, error) {
+	if s.browser != nil {
+		return s.browser, nil
+	}
+	b, err := NewBrowser(ctx, s.state, s.logf)
+	if err != nil {
+		s.browserErr = err.Error()
+		return nil, fmt.Errorf("start the Feishu browser: %w", err)
+	}
+	s.browser = b
+	s.browserErr = ""
+	return b, nil
+}
+
+func (s *Service) dropBrowser() {
+	if s.browser != nil {
+		_ = s.browser.Close()
+	}
+	s.browser = nil
+}
+
+func (s *Service) requireLoggedIn(ctx context.Context, b *Browser) error {
+	logged, err := b.LoggedIn(ctx)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return err
+	}
+	if !logged {
+		return ErrLoginRequired
+	}
+	return nil
+}
+
+// Chats reads the visible conversation list from the messenger page.
+func (s *Service) Chats(ctx context.Context) (ChatListResult, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return ChatListResult{}, err
+	}
+	if err := s.requireLoggedIn(ctx, b); err != nil {
+		return ChatListResult{}, err
+	}
+	chats, err := b.FetchChats(ctx)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return ChatListResult{}, err
+	}
+	s.lastChats = len(chats)
+	s.lastFetch = time.Now()
+	return ChatListResult{Chats: chats, FetchedAt: s.lastFetch}, nil
+}
+
+// Messages opens one conversation by sidebar index and reads its visible
+// messages.
+func (s *Service) Messages(ctx context.Context, chatIndex int) (MessagesResult, error) {
+	if chatIndex < 0 {
+		return MessagesResult{}, fmt.Errorf("chat_index must be >= 0")
+	}
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return MessagesResult{}, err
+	}
+	if err := s.requireLoggedIn(ctx, b); err != nil {
+		return MessagesResult{}, err
+	}
+	label := fmt.Sprintf("#%d", chatIndex)
+	if chats, cerr := b.FetchChats(ctx); cerr == nil {
+		for _, c := range chats {
+			if c.Index == chatIndex {
+				label = c.Name
+				break
+			}
+		}
+	}
+	messages, err := b.FetchMessages(ctx, chatIndex)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return MessagesResult{}, err
+	}
+	s.lastFetch = time.Now()
+	return MessagesResult{Chat: label, ChatIndex: chatIndex, Messages: messages, FetchedAt: s.lastFetch}, nil
+}
+
+// Send types a message into the web composer of one conversation and sends it.
+func (s *Service) Send(ctx context.Context, chatIndex int, text string) (Sent, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return Sent{}, fmt.Errorf("message text is empty")
+	}
+	if chatIndex < 0 {
+		return Sent{}, fmt.Errorf("chat_index must be >= 0")
+	}
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Sent{}, err
+	}
+	if err := s.requireLoggedIn(ctx, b); err != nil {
+		return Sent{}, err
+	}
+	if err := b.SendMessage(ctx, chatIndex, text); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return Sent{}, err
+	}
+	return Sent{ChatIndex: chatIndex, Text: text}, nil
+}
+
+// Login opens the Feishu login page in the owned Chrome window. The caller
+// polls Status until the person finishes logging in (QR code / password + 2FA).
+func (s *Service) Login(ctx context.Context) (Status, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
+	}
+	if err := b.Login(ctx); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), err
+	}
+	return s.Status(ctx), nil
+}
+
+// Open navigates the tab to another Feishu page.
+func (s *Service) Open(ctx context.Context, target string) (Status, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	if err := b.Open(ctx, target); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), err
+	}
+	return s.Status(ctx), nil
+}
+
+// Dump saves the current page HTML for selector tuning.
+func (s *Service) Dump(ctx context.Context, path string) (string, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return "", err
+	}
+	out, err := b.DumpHTML(ctx, path)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return "", err
+	}
+	return out, nil
+}
+
+// Close stops the browser owned by the daemon.
+func (s *Service) Close() {
+	s.dropBrowser()
+}
+
+func isConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return strings.Contains(text, "CDP connection closed") ||
+		strings.Contains(text, "browser is not running") ||
+		strings.Contains(text, "connect to Chrome CDP")
+}

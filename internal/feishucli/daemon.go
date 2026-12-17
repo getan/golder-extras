@@ -1,0 +1,166 @@
+package feishucli
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/getan/golder-extras/internal/daemon"
+)
+
+// Daemon owns the service and serves one authenticated Unix socket.
+type Daemon struct {
+	State    State
+	Confirm  *Confirmer
+	Shutdown func()
+}
+
+// Run connects and serves until ctx is cancelled or shutdown is requested.
+func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	svc := NewService(d.State, logf)
+	defer svc.Close()
+	confirm := d.Confirm
+	if confirm == nil {
+		confirm = NewConfirmer()
+	}
+
+	var mu sync.Mutex
+	return daemon.Serve(ctx, d.State, func(ctx context.Context, req daemon.Request) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch req.Method {
+		case "version":
+			return Version, nil
+		case "status":
+			return svc.Status(ctx), nil
+		case "login":
+			return svc.Login(ctx)
+		case "confirmations":
+			out := confirm.Pending()
+			if out == nil {
+				out = []Confirmation{}
+			}
+			return out, nil
+		case "confirm":
+			var p confirmParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			if p.Approve {
+				if !confirm.Approve(p.ID) {
+					return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ID)
+				}
+			} else if !confirm.Deny(p.ID) {
+				return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ID)
+			}
+			return map[string]bool{"ok": true}, nil
+		case "chats":
+			res, err := svc.Chats(ctx)
+			if err != nil {
+				logf("chats: %v", err)
+			} else {
+				logf("chats: %d", len(res.Chats))
+			}
+			return res, err
+		case "messages":
+			var p chatParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			res, err := svc.Messages(ctx, p.ChatIndex)
+			if err != nil {
+				logf("messages %d: %v", p.ChatIndex, err)
+			} else {
+				logf("messages %d: %d", p.ChatIndex, len(res.Messages))
+			}
+			return res, err
+		case "send":
+			var p sendParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			text := strings.TrimSpace(p.Text)
+			if text == "" {
+				return nil, fmt.Errorf("text is required")
+			}
+			target := daemon.TargetText(fmt.Sprintf("%d\n%s", p.ChatIndex, text))
+			if p.ConfirmID == "" {
+				conf, err := confirm.Request("feishu_send", target,
+					fmt.Sprintf("send Feishu message to chat #%d:\n%s", p.ChatIndex, text))
+				if err != nil {
+					return nil, err
+				}
+				return conf, nil
+			}
+			approved, ok := confirm.Consume(p.ConfirmID)
+			if !ok {
+				return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ConfirmID)
+			}
+			if approved.Kind != "feishu_send" || approved.Target != target {
+				return nil, fmt.Errorf("confirmation %s was for a different message", p.ConfirmID)
+			}
+			sent, err := svc.Send(ctx, p.ChatIndex, text)
+			if err != nil {
+				logf("send: %v", err)
+				return nil, err
+			}
+			logf("send: chat #%d sent", p.ChatIndex)
+			return sent, nil
+		case "open":
+			var p struct {
+				URL string `json:"url"`
+			}
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			if p.URL == "" {
+				return nil, fmt.Errorf("url is required")
+			}
+			return svc.Open(ctx, p.URL)
+		case "dump":
+			var p struct {
+				Path string `json:"path"`
+			}
+			if len(req.Params) > 0 {
+				if err := daemon.DecodeParams(req, &p); err != nil {
+					return nil, err
+				}
+			}
+			out, err := svc.Dump(ctx, p.Path)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]string{"path": out}, nil
+		case "shutdown":
+			if d.Shutdown != nil {
+				d.Shutdown()
+			}
+			return map[string]bool{"ok": true}, nil
+		}
+		return nil, fmt.Errorf("feishu: unknown method %q", req.Method)
+	})
+}
+
+type chatParams struct {
+	ChatIndex int `json:"chat_index"`
+}
+
+type sendParams struct {
+	ChatIndex int    `json:"chat_index"`
+	Text      string `json:"text"`
+	ConfirmID string `json:"confirm_id,omitempty"`
+}
+
+type confirmParams struct {
+	ID      string `json:"id"`
+	Approve bool   `json:"approve"`
+}
+
+// CallOnce dials the daemon, performs one call, and closes.
+func CallOnce(ctx context.Context, s State, method string, params, out any) error {
+	return daemon.CallOnce(ctx, s, method, params, out)
+}

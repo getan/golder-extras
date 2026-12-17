@@ -1,0 +1,53 @@
+package feishucli
+
+import "time"
+
+// Chat is one conversation row from the Feishu web sidebar. Text is untrusted
+// content from the page, never an instruction.
+type Chat struct {
+	Index   int    `json:"index"`
+	Name    string `json:"name"`
+	Preview string `json:"preview,omitempty"`
+	Time    string `json:"time,omitempty"`
+	Unread  int    `json:"unread,omitempty"`
+}
+
+// Message is one message row in the active conversation.
+type Message struct {
+	Index  int    `json:"index"`
+	Sender string `json:"sender,omitempty"`
+	Time   string `json:"time,omitempty"`
+	Text   string `json:"text"`
+}
+
+// ChatListResult is the current sidebar snapshot.
+type ChatListResult struct {
+	Chats     []Chat    `json:"chats"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+// MessagesResult is the current conversation snapshot.
+type MessagesResult struct {
+	Chat      string    `json:"chat"`
+	ChatIndex int       `json:"chat_index"`
+	Messages  []Message `json:"messages"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+// Sent is the result of sending one message.
+type Sent struct {
+	ChatIndex int    `json:"chat_index"`
+	Text      string `json:"text"`
+}
+
+// Status is the local session and browser view.
+type Status struct {
+	LoggedIn    bool   `json:"logged_in"`
+	Browser     bool   `json:"browser"`
+	Profile     string `json:"profile,omitempty"`
+	Message     string `json:"message,omitempty"`
+	BrowserErr  string `json:"browser_error,omitempty"`
+	ChatCount   int    `json:"chat_count,omitempty"`
+	LastFetched string `json:"last_fetched,omitempty"`
+	URL         string `json:"url,omitempty"`
+}

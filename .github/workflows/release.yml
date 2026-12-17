@@ -25,6 +25,7 @@ on:
       - "bilibili-v*"
       - "x-v*"
       - "xhs-v*"
+      - "feishu-v*"
 
 permissions:
   contents: write
@@ -76,8 +77,12 @@ jobs:
               program=xhs
               version="${tag#xhs-v}"
               ;;
+            feishu-v*)
+              program=feishu
+              version="${tag#feishu-v}"
+              ;;
             *)
-              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v*, xueqiu-v*, weibo-v*, bilibili-v*, x-v* or xhs-v*)"
+              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v*, xueqiu-v*, weibo-v*, bilibili-v*, x-v*, xhs-v* or feishu-v*)"
               exit 1
               ;;
           esac
@@ -132,6 +137,11 @@ jobs:
               pkg=github.com/getan/golder-extras/internal/xhscli
               main=./xhs/cmd/golder-xhs
               readme=xhs/README.md
+              ;;
+            feishu)
+              pkg=github.com/getan/golder-extras/internal/feishucli
+              main=./feishu/cmd/golder-feishu
+              readme=feishu/README.md
               ;;
             *)
               echo "::error::no build recipe for program '$PROGRAM'"
