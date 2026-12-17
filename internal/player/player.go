@@ -50,6 +50,10 @@ type Options struct {
 	Video bool
 	// Title is the window title, when Video is set.
 	Title string
+	// HTTPHeaders are sent with every network request mpv makes. Bilibili's
+	// CDN rejects the default mpv client unless both a browser User-Agent and
+	// the site Referer are present.
+	HTTPHeaders map[string]string
 	// ExtraArgs are appended to the mpv command line.
 	ExtraArgs []string
 }

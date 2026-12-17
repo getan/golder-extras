@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -201,6 +203,7 @@ func mpvStartArgs(socket string, opts Options) []string {
 		"--input-ipc-server=" + socket,
 		"--really-quiet",
 	}
+	args = append(args, MPVHTTPHeaderArgs(opts.HTTPHeaders)...)
 	if opts.Video {
 		// A detached mpv's window is created behind the terminal and stays
 		// there, so pressing Enter looked like nothing happened. Keep the
@@ -216,6 +219,46 @@ func mpvStartArgs(socket string, opts Options) []string {
 		args = append(args, "--title="+opts.Title)
 	}
 	args = append(args, opts.ExtraArgs...)
+	return args
+}
+
+// MPVHTTPHeaderArgs renders custom HTTP headers for mpv's list option. Sorting
+// keeps the generated command deterministic; one argument avoids shell quoting
+// and preserves spaces in values such as a browser User-Agent.
+func MPVHTTPHeaderArgs(headers map[string]string) []string {
+	if len(headers) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(headers))
+	values := make(map[string]string, len(headers))
+	for key, value := range headers {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key != "" && value != "" {
+			keys = append(keys, key)
+			values[key] = value
+		}
+	}
+	sort.Strings(keys)
+	var userAgent string
+	fields := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if strings.EqualFold(key, "User-Agent") {
+			// mpv's own --user-agent option replaces its default cleanly.
+			// Putting User-Agent into --http-header-fields sends a duplicate
+			// header and Bilibili's CDN answers 400 before FFmpeg reads a byte.
+			userAgent = values[key]
+			continue
+		}
+		fields = append(fields, key+": "+values[key])
+	}
+	var args []string
+	if userAgent != "" {
+		args = append(args, "--user-agent="+userAgent)
+	}
+	if len(fields) > 0 {
+		args = append(args, "--http-header-fields="+strings.Join(fields, ","))
+	}
 	return args
 }
 

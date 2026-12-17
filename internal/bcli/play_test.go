@@ -30,6 +30,11 @@ func TestMPVArgsKeepBothStreams(t *testing.T) {
 	if !strings.Contains(joined, "--vo=tct") {
 		t.Fatalf("the pinned renderer must be passed through: %s", joined)
 	}
+	for _, want := range []string{"--http-header-fields=Referer: https://www.bilibili.com/", "--user-agent=Mozilla/5.0"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing Bilibili CDN header %q: %s", want, joined)
+		}
+	}
 }
 
 // TestMPVArgsExposeProgressAndControls: tct paints no chrome of its own, so

@@ -68,7 +68,10 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 		confirm = NewConfirmer()
 	}
 	svc.openPlayer = func() (player.Player, error) {
-		p, err := player.NewWith(ctx, filepath.Join(d.State.Dir, "player.sock"), player.Options{Video: true})
+		p, err := player.NewWith(ctx, filepath.Join(d.State.Dir, "player.sock"), player.Options{
+			Video:       true,
+			HTTPHeaders: bapi.PlaybackHeaders(),
+		})
 		if err != nil {
 			logf("player: %v", err)
 			return nil, err

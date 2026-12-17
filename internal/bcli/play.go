@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/getan/golder-extras/internal/bapi"
+	"github.com/getan/golder-extras/internal/player"
 )
 
 // mpvArgs is the one place the playback command is built.
@@ -71,6 +72,7 @@ func mpvArgs(stream bapi.Stream, title string) []string {
 	if title != "" {
 		args = append(args, "--title="+title)
 	}
+	args = append(args, player.MPVHTTPHeaderArgs(bapi.PlaybackHeaders())...)
 	if stream.AudioURL != "" {
 		args = append(args, "--audio-file="+stream.AudioURL)
 	}

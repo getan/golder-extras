@@ -33,6 +33,16 @@ const (
 	biliAppSec = "59b43e04ad6965f34319062b478f83dd"
 )
 
+// PlaybackHeaders are the browser-shaped headers Bilibili's CDN requires for
+// the signed DASH streams returned by PlayURL. The API client already sends
+// them; mpv must send them too or the CDN answers 403 before audio-add runs.
+func PlaybackHeaders() map[string]string {
+	return map[string]string{
+		"User-Agent": userAgent,
+		"Referer":    webBase + "/",
+	}
+}
+
 // ErrLoginRequired means the endpoint needs a personal session.
 var ErrLoginRequired = errors.New("bilibili: sign-in required")
 

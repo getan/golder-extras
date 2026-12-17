@@ -29,3 +29,28 @@ func TestMPVStartArgsAudioOnly(t *testing.T) {
 		t.Errorf("audio-only mode must not ask for a video output: %s", args)
 	}
 }
+
+func TestMPVStartArgsHTTPHeaders(t *testing.T) {
+	args := mpvStartArgs("/tmp/x.sock", Options{HTTPHeaders: map[string]string{
+		"User-Agent": "Mozilla/5.0",
+		"Referer":    "https://www.bilibili.com/",
+	}})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--user-agent=Mozilla/5.0", "--http-header-fields=Referer: https://www.bilibili.com/"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "User-Agent:") {
+		t.Fatalf("User-Agent must not ride --http-header-fields (duplicate header): %s", joined)
+	}
+}
+
+func TestMPVHTTPHeaderArgsEmpty(t *testing.T) {
+	if got := MPVHTTPHeaderArgs(nil); len(got) != 0 {
+		t.Fatalf("nil headers produced %v", got)
+	}
+	if got := MPVHTTPHeaderArgs(map[string]string{" ": "ignored", "X-Test": " "}); len(got) != 0 {
+		t.Fatalf("blank headers produced %v", got)
+	}
+}
