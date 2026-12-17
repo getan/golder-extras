@@ -111,6 +111,22 @@ func (s *Service) Home(ctx context.Context, limit int) (HomeResult, error) {
 	return HomeResult{Posts: posts, Tab: "for-you", FetchedAt: s.lastFetch}, nil
 }
 
+// Post publishes one plain-text post through the logged-in browser.
+func (s *Service) Post(ctx context.Context, text string) (Posted, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Posted{}, err
+	}
+	posted, err := b.Post(ctx, text)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return Posted{}, err
+	}
+	return posted, nil
+}
+
 // Login opens x.com/login in the owned Chrome window. The caller polls Status
 // until the person completes the login (including 2FA).
 func (s *Service) Login(ctx context.Context) (Status, error) {

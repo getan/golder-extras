@@ -38,7 +38,7 @@ func RunLineUI(ctx context.Context, state State, in io.Reader, out io.Writer) er
 	} else {
 		fmt.Fprintln(out, "visitor: 480P; run `golder-bilibili login` for 1080P")
 	}
-	fmt.Fprintln(out, "commands: /hot  /search <kw>  /play <bvid>  /status  /quit")
+	fmt.Fprintln(out, "commands: /hot  /search <kw>  /play <bvid>  /post <text>  /pending  /approve|/deny <id>  /status  /quit")
 
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 0, 64<<10), 64<<10)
@@ -103,8 +103,63 @@ func RunLineUI(ctx context.Context, state State, in io.Reader, out io.Writer) er
 				continue
 			}
 			fmt.Fprintf(out, "playing: %s (%dp)\n", res.Now.Title, res.Now.Height)
+		case "/post":
+			text := strings.TrimSpace(arg)
+			if text == "" {
+				fmt.Fprintln(out, "usage: /post <text>")
+				continue
+			}
+			var conf Confirmation
+			if err := CallOnce(ctx, state, "post", postParams{Text: text}, &conf); err != nil {
+				fmt.Fprintln(out, "error:", err)
+				continue
+			}
+			fmt.Fprintf(out, "ticket %s: %s\n", conf.ID, conf.Summary)
+			var ok map[string]bool
+			if err := CallOnce(ctx, state, "confirm",
+				confirmParams{ID: conf.ID, Approve: true}, &ok); err != nil {
+				fmt.Fprintln(out, "error:", err)
+				continue
+			}
+			var posted bapi.DynamicPost
+			if err := CallOnce(ctx, state, "post",
+				postParams{Text: text, ConfirmID: conf.ID}, &posted); err != nil {
+				fmt.Fprintln(out, "error:", err)
+				continue
+			}
+			fmt.Fprintf(out, "posted: %s\n", posted.URL)
+		case "/pending":
+			var pending []Confirmation
+			if err := CallOnce(ctx, state, "confirmations", nil, &pending); err != nil {
+				fmt.Fprintln(out, "error:", err)
+				continue
+			}
+			if len(pending) == 0 {
+				fmt.Fprintln(out, "no pending confirmations")
+				continue
+			}
+			for _, c := range pending {
+				fmt.Fprintf(out, "%s  %s\n", c.ID, c.Summary)
+			}
+		case "/approve", "/deny":
+			id := strings.TrimSpace(arg)
+			if id == "" {
+				fmt.Fprintf(out, "usage: %s <id>\n", cmd)
+				continue
+			}
+			var ok map[string]bool
+			if err := CallOnce(ctx, state, "confirm",
+				confirmParams{ID: id, Approve: cmd == "/approve"}, &ok); err != nil {
+				fmt.Fprintln(out, "error:", err)
+				continue
+			}
+			if cmd == "/approve" {
+				fmt.Fprintln(out, "approved")
+			} else {
+				fmt.Fprintln(out, "denied")
+			}
 		default:
-			fmt.Fprintln(out, "unknown command; use /hot, /search, /play, /status or /quit")
+			fmt.Fprintln(out, "unknown command; use /hot, /search, /play, /post, /pending, /approve, /deny, /status or /quit")
 		}
 	}
 }

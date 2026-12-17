@@ -21,7 +21,8 @@ import (
 
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
-	"status": true, "home": true, "open": true, "stop": true,
+	"status": true, "home": true, "open": true, "post": true,
+	"pending": true, "approve": true, "deny": true, "stop": true,
 	"connect": true, "print-config": true,
 }
 
@@ -139,6 +140,20 @@ func run(args []string, out, errOut io.Writer) error {
 		}
 		fmt.Fprintln(out, "opened", url)
 		return nil
+	case "post":
+		text := strings.TrimSpace(strings.Join(fs.Args(), " "))
+		if text == "" {
+			return fmt.Errorf("usage: golder-x post <text>")
+		}
+		return postText(ctx, state, out, text)
+	case "pending":
+		return showPending(ctx, state, out)
+	case "approve", "deny":
+		id := strings.TrimSpace(fs.Arg(0))
+		if id == "" {
+			return fmt.Errorf("usage: golder-x %s <id>", command)
+		}
+		return answerConfirm(ctx, state, out, id, command == "approve")
 	case "stop":
 		return daemon.Stop(state)
 	case "connect":
@@ -159,7 +174,7 @@ func run(args []string, out, errOut io.Writer) error {
 	case "ui":
 		return xcli.RunTUI(ctx, state)
 	default:
-		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, home, open, stop, connect, print-config, version or help", command)
+		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, home, open, post, pending, approve, deny, stop, connect, print-config, version or help", command)
 	}
 }
 
@@ -244,6 +259,55 @@ func stateArgs(dir string) []string {
 	return []string{"--state", dir}
 }
 
+func postText(ctx context.Context, state xcli.State, out io.Writer, text string) error {
+	var conf xcli.Confirmation
+	if err := xcli.CallOnce(ctx, state, "post", map[string]any{"text": text}, &conf); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "待确认发布：\n%s\n票据: %s\n", conf.Summary, conf.ID)
+	var ok map[string]bool
+	if err := xcli.CallOnce(ctx, state, "confirm",
+		map[string]any{"id": conf.ID, "approve": true}, &ok); err != nil {
+		return err
+	}
+	var posted xcli.Posted
+	if err := xcli.CallOnce(ctx, state, "post",
+		map[string]any{"text": text, "confirm_id": conf.ID}, &posted); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "已发布: %s\n", posted.URL)
+	return nil
+}
+
+func showPending(ctx context.Context, state xcli.State, out io.Writer) error {
+	var pending []xcli.Confirmation
+	if err := xcli.CallOnce(ctx, state, "confirmations", nil, &pending); err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		fmt.Fprintln(out, "no pending confirmations")
+		return nil
+	}
+	for _, conf := range pending {
+		fmt.Fprintf(out, "%s  expires=%s\n%s\n", conf.ID, conf.Expires.Format(time.RFC3339), conf.Summary)
+	}
+	return nil
+}
+
+func answerConfirm(ctx context.Context, state xcli.State, out io.Writer, id string, approve bool) error {
+	var ok map[string]bool
+	if err := xcli.CallOnce(ctx, state, "confirm",
+		map[string]any{"id": id, "approve": approve}, &ok); err != nil {
+		return err
+	}
+	if approve {
+		fmt.Fprintln(out, "approved")
+	} else {
+		fmt.Fprintln(out, "denied")
+	}
+	return nil
+}
+
 func printConfig(out io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -254,7 +318,7 @@ enabled = false
 transport = "stdio"
 command = %q
 args = ["mcp"]
-allowed_tools = ["x_status", "x_home"]
+allowed_tools = ["x_status", "x_home", "x_post"]
 call_timeout = "90s"
 network = true
 state_dir = true
@@ -294,6 +358,10 @@ func usage(out io.Writer) {
   golder-x login         open Chrome to log in to X
   golder-x home          print the For You timeline
   golder-x open <url>    open one X post in the browser
+  golder-x post <text>   publish a plain-text post (confirmed in this CLI)
+  golder-x pending       list pending confirmation tickets
+  golder-x approve <id>  approve a ticket returned by MCP x_post
+  golder-x deny <id>     deny a ticket returned by MCP x_post
   golder-x status        session and browser state
   golder-x stop          stop the daemon and its browser
   golder-x connect       register with Golder as mcp:x

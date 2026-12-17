@@ -1,0 +1,118 @@
+package xcli
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseCreateTweet(t *testing.T) {
+	body := `{"data":{"create_tweet":{"tweet_results":{"result":{
+      "__typename":"Tweet","rest_id":"123","legacy":{"full_text":"hello &amp; world"},
+      "core":{"user_results":{"result":{"core":{"name":"Alice","screen_name":"alice"}}}}
+    }}}}}`
+	posted, ok, err := parseCreateTweet([]byte(body))
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if posted.ID != "123" || posted.URL != "https://x.com/alice/status/123" ||
+		posted.Text != "hello & world" {
+		t.Fatalf("posted = %+v", posted)
+	}
+}
+
+func TestParseCreateTweetError(t *testing.T) {
+	_, ok, err := parseCreateTweet([]byte(`{"errors":[{"message":"Something went wrong"}]}`))
+	if ok || err == nil || !strings.Contains(err.Error(), "Something went wrong") {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+}
+
+func TestIsCreateTweetResponse(t *testing.T) {
+	if !isCreateTweetResponse("https://x.com/i/api/graphql/abc/CreateTweet") {
+		t.Fatal("CreateTweet URL must match")
+	}
+	if isCreateTweetResponse("https://x.com/i/api/graphql/abc/HomeTimeline") {
+		t.Fatal("HomeTimeline URL must not match")
+	}
+}
+
+func TestDaemonPostRequiresConfirmation(t *testing.T) {
+	dir, err := os.MkdirTemp("", "gx-post-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	state, err := OpenState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Daemon{State: state, Confirm: NewConfirmer()}.Run(ctx, nil)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		callCtx, callCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		var st Status
+		err = CallOnce(callCtx, state, "status", nil, &st)
+		callCancel()
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon did not start: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	var conf Confirmation
+	if err := CallOnce(ctx, state, "post", map[string]any{"text": "hello world"}, &conf); err != nil {
+		t.Fatal(err)
+	}
+	if conf.ID == "" || !strings.Contains(conf.Summary, "hello world") {
+		t.Fatalf("ticket = %+v", conf)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chrome-profile")); err == nil {
+		t.Fatal("requesting a post ticket must not start the browser")
+	}
+	var pending []Confirmation
+	if err := CallOnce(ctx, state, "confirmations", nil, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].ID != conf.ID {
+		t.Fatalf("pending = %+v", pending)
+	}
+	var posted Posted
+	if err := CallOnce(ctx, state, "post",
+		map[string]any{"text": "hello world", "confirm_id": conf.ID}, &posted); err == nil {
+		t.Fatal("an unapproved ticket must not post")
+	}
+	var ok map[string]bool
+	if err := CallOnce(ctx, state, "confirm",
+		map[string]any{"id": conf.ID, "approve": true}, &ok); err != nil {
+		t.Fatal(err)
+	}
+	if err := CallOnce(ctx, state, "post",
+		map[string]any{"text": "different text", "confirm_id": conf.ID}, &posted); err == nil ||
+		!strings.Contains(err.Error(), "different post") {
+		t.Fatalf("wrong text with approved ticket: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chrome-profile")); err == nil {
+		t.Fatal("a mismatched ticket must not start the browser")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("daemon returned: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+}

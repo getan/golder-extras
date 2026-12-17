@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -26,6 +27,8 @@ type TUI struct {
 	err            error
 	errTicks       int
 	msg            string
+	postInput      textinput.Model
+	posting        bool
 }
 
 type tuiStatusMsg struct {
@@ -43,6 +46,11 @@ type tuiActionMsg struct {
 	er error
 }
 
+type tuiPostDoneMsg struct {
+	posted Posted
+	er     error
+}
+
 type tuiTickMsg time.Time
 
 // RunTUI starts the full-screen client.
@@ -53,7 +61,11 @@ func RunTUI(ctx context.Context, state State) error {
 }
 
 func newTUI(ctx context.Context, state State) *TUI {
-	return &TUI{ctx: ctx, state: state}
+	pi := textinput.New()
+	pi.Placeholder = "发布纯文本帖子…"
+	pi.CharLimit = 4000
+	pi.Prompt = "✎ "
+	return &TUI{ctx: ctx, state: state, postInput: pi}
 }
 
 func (m *TUI) Init() tea.Cmd {
@@ -85,6 +97,29 @@ func (m *TUI) login() tea.Cmd {
 		var st Status
 		err := CallOnce(m.ctx, m.state, "login", nil, &st)
 		return tuiActionMsg{st: st, er: err}
+	}
+}
+
+// postTweet publishes a plain-text post. The person pressed p and Enter here,
+// so this terminal command requests and consumes the confirmation ticket in
+// one action; MCP callers can only obtain the ticket step.
+func (m *TUI) postTweet(text string) tea.Cmd {
+	return func() tea.Msg {
+		var conf Confirmation
+		if err := CallOnce(m.ctx, m.state, "post", postParams{Text: text}, &conf); err != nil {
+			return tuiPostDoneMsg{er: err}
+		}
+		var ok map[string]bool
+		if err := CallOnce(m.ctx, m.state, "confirm",
+			confirmParams{ID: conf.ID, Approve: true}, &ok); err != nil {
+			return tuiPostDoneMsg{er: err}
+		}
+		var posted Posted
+		if err := CallOnce(m.ctx, m.state, "post",
+			postParams{Text: text, ConfirmID: conf.ID}, &posted); err != nil {
+			return tuiPostDoneMsg{er: err}
+		}
+		return tuiPostDoneMsg{posted: posted}
 	}
 }
 
@@ -150,6 +185,14 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clearErr()
 		m.msg = "浏览器操作已发送"
 		return m, m.refreshStatus()
+	case tuiPostDoneMsg:
+		if msg.er != nil {
+			m.showErr(msg.er)
+		} else {
+			m.clearErr()
+			m.msg = "已发布: " + msg.posted.URL
+		}
+		return m, nil
 	case tuiTickMsg:
 		if m.err != nil {
 			if m.errTicks > 0 {
@@ -167,6 +210,26 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.posting {
+		switch msg.String() {
+		case "esc":
+			m.posting = false
+			m.postInput.Blur()
+			return m, nil
+		case "enter":
+			text := strings.TrimSpace(m.postInput.Value())
+			m.posting = false
+			m.postInput.Blur()
+			if text == "" {
+				m.msg = "发布内容为空"
+				return m, nil
+			}
+			return m, m.postTweet(text)
+		}
+		var cmd tea.Cmd
+		m.postInput, cmd = m.postInput.Update(msg)
+		return m, cmd
+	}
 	switch msg.String() {
 	case "q", "ctrl+c":
 		var st Status
@@ -179,6 +242,10 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "l":
 		m.loading = true
 		return m, m.login()
+	case "p":
+		m.posting = true
+		m.postInput.Reset()
+		return m, m.postInput.Focus()
 	case "j", "down":
 		m.cursor++
 		m.clamp()
@@ -249,7 +316,7 @@ func (m *TUI) View() string {
 		session += " · 加载中…"
 	}
 	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("X 推荐流"),
-		styleDim.Render(session), styleDim.Render("enter 打开 · r 刷新 · l 登录 · j/k 移动 · q 退出"))
+		styleDim.Render(session), styleDim.Render("enter 打开 · r 刷新 · l 登录 · p 发帖 · j/k 移动 · q 退出"))
 
 	per := m.postsPerPage()
 	m.clamp()
@@ -280,6 +347,10 @@ func (m *TUI) View() string {
 				b.WriteString("  " + body + "\n")
 			}
 		}
+	}
+	if m.posting {
+		b.WriteString(clipDisplay(m.postInput.View()+"  (Enter 发布 · Esc 取消)", maxInt(m.width, 10)))
+		return padToHeight(b.String(), m.height)
 	}
 	status := "等待操作"
 	if m.msg != "" {

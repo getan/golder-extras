@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"hash/fnv"
 	"sync"
 	"time"
 )
@@ -31,6 +32,14 @@ type Confirmation struct {
 
 // TTL bounds how long a pending action waits for a human.
 const TTL = 2 * time.Minute
+
+// TargetText derives a stable confirmation target from the exact outbound text.
+// A ticket approved for one body therefore cannot be replayed for another.
+func TargetText(text string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(text))
+	return int64(h.Sum64())
+}
 
 // Confirmer holds a bounded set of pending confirmations.
 type Confirmer struct {

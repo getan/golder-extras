@@ -29,6 +29,7 @@ var commands = map[string]bool{
 	"status": true, "doctor": true, "stop": true, "connect": true, "print-config": true,
 	"popular": true, "recommend": true, "search": true, "play": true,
 	"pause": true, "resume": true, "seek": true, "volume": true, "halt": true,
+	"post": true, "pending": true, "approve": true, "deny": true,
 }
 
 func main() {
@@ -219,6 +220,20 @@ func run(args []string, out, errOut io.Writer) error {
 		}
 		fmt.Fprintf(out, "volume: %d%%\n", pct)
 		return nil
+	case "post":
+		text := strings.TrimSpace(strings.Join(fs.Args(), " "))
+		if text == "" {
+			return fmt.Errorf("usage: golder-bili post <text>")
+		}
+		return postText(ctx, state, out, text)
+	case "pending":
+		return showPending(ctx, state, out)
+	case "approve", "deny":
+		id := strings.TrimSpace(fs.Arg(0))
+		if id == "" {
+			return fmt.Errorf("usage: golder-bili %s <id>", command)
+		}
+		return answerConfirm(ctx, state, out, id, command == "approve")
 	case "stop":
 		return daemon.Stop(state)
 	case "connect":
@@ -233,7 +248,7 @@ enabled = false
 transport = "stdio"
 command = %q
 args = ["mcp"]
-allowed_tools = ["bili_status", "bili_popular", "bili_search", "bili_info",
+allowed_tools = ["bili_status", "bili_popular", "bili_search", "bili_info", "bili_post",
   "bili_play", "bili_pause", "bili_resume", "bili_stop", "bili_seek", "bili_set_volume"]
 call_timeout = "60s"
 network = false
@@ -256,7 +271,7 @@ state_dir = true
 	case "ui":
 		return bcli.RunInteractive(ctx, state, os.Stdin, out, *noTUI)
 	default:
-		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, doctor, popular, recommend, search, play, pause, resume, seek, volume, halt, stop, connect, print-config, version or help", command)
+		return fmt.Errorf("unknown command %q: use up, ui, daemon, login, mcp, status, doctor, popular, recommend, search, play, pause, resume, seek, volume, halt, post, pending, approve, deny, stop, connect, print-config, version or help", command)
 	}
 }
 
@@ -423,6 +438,55 @@ func saveSession(ctx context.Context, state bcli.State, cookie string, out io.Wr
 	return nil
 }
 
+func postText(ctx context.Context, state bcli.State, out io.Writer, text string) error {
+	var conf bcli.Confirmation
+	if err := bcli.CallOnce(ctx, state, "post", map[string]any{"text": text}, &conf); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "待确认发布：\n%s\n票据: %s\n", conf.Summary, conf.ID)
+	var ok map[string]bool
+	if err := bcli.CallOnce(ctx, state, "confirm",
+		map[string]any{"id": conf.ID, "approve": true}, &ok); err != nil {
+		return err
+	}
+	var posted bapi.DynamicPost
+	if err := bcli.CallOnce(ctx, state, "post",
+		map[string]any{"text": text, "confirm_id": conf.ID}, &posted); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "已发布动态: %s\n", posted.URL)
+	return nil
+}
+
+func showPending(ctx context.Context, state bcli.State, out io.Writer) error {
+	var pending []bcli.Confirmation
+	if err := bcli.CallOnce(ctx, state, "confirmations", nil, &pending); err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		fmt.Fprintln(out, "no pending confirmations")
+		return nil
+	}
+	for _, conf := range pending {
+		fmt.Fprintf(out, "%s  expires=%s\n%s\n", conf.ID, conf.Expires.Format(time.RFC3339), conf.Summary)
+	}
+	return nil
+}
+
+func answerConfirm(ctx context.Context, state bcli.State, out io.Writer, id string, approve bool) error {
+	var ok map[string]bool
+	if err := bcli.CallOnce(ctx, state, "confirm",
+		map[string]any{"id": id, "approve": approve}, &ok); err != nil {
+		return err
+	}
+	if approve {
+		fmt.Fprintln(out, "approved")
+	} else {
+		fmt.Fprintln(out, "denied")
+	}
+	return nil
+}
+
 func printVideos(out io.Writer, got []bapi.Video) {
 	for _, v := range got {
 		fmt.Fprintf(out, "%s  %-8s %-14s %s\n", v.ID, bapi.FormatDuration(v.Duration),
@@ -492,6 +556,10 @@ func usage(out io.Writer) {
   golder-bili seek <sec>    move to a position in the video
   golder-bili volume <0-100> set the player volume
   golder-bili halt          stop playback (the daemon stays up)
+  golder-bili post <text>   publish a plain-text 动态 (confirmed in this CLI)
+  golder-bili pending       list pending confirmation tickets
+  golder-bili approve <id>  approve a ticket returned by MCP bili_post
+  golder-bili deny <id>     deny a ticket returned by MCP bili_post
   golder-bili status        session and playback state
   golder-bili doctor        diagnose playback (mode, mpv, daemon version)
   golder-bili stop          stop the daemon

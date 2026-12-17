@@ -50,7 +50,33 @@ func NewMCPServer(state State) *mcpsrv.Server {
 			return res, err
 		},
 	})
+	s.Add(mcpsrv.Tool{
+		Name: "x_post",
+		Description: "Publish a plain-text post to X. Nothing is sent on the first call: it returns a confirmation ticket " +
+			"the person must approve in the terminal (`golder-x pending` then `golder-x approve <id>`), then call again with confirm_id. " +
+			"Posting is public and cannot be undone; the text is sent exactly as approved.",
+		Schema: json.RawMessage(xPostSchema),
+		Handle: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p postParams
+			if err := mcpsrv.Decode(raw, &p); err != nil {
+				return nil, err
+			}
+			if err := mcpsrv.RequireString("text", p.Text); err != nil {
+				return nil, err
+			}
+			return rawCall(ctx, call, "post", p)
+		},
+	})
 	return s
 }
 
+func rawCall(ctx context.Context, call func(context.Context, string, any, any) error, method string, params any) (any, error) {
+	var out json.RawMessage
+	if err := call(ctx, method, params, &out); err != nil {
+		return nil, err
+	}
+	return mcpsrv.RawJSON(out), nil
+}
+
 const xHomeSchema = `{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":50},"tab":{"type":"string","enum":["for-you"]}},"additionalProperties":false}`
+const xPostSchema = `{"type":"object","properties":{"text":{"type":"string","minLength":1},"confirm_id":{"type":"string"}},"required":["text"],"additionalProperties":false}`

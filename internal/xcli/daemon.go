@@ -3,6 +3,7 @@ package xcli
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/getan/golder-extras/internal/daemon"
@@ -11,6 +12,7 @@ import (
 // Daemon owns the service and serves one authenticated Unix socket.
 type Daemon struct {
 	State    State
+	Confirm  *Confirmer
 	Shutdown func()
 }
 
@@ -21,6 +23,10 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	}
 	svc := NewService(d.State, logf)
 	defer svc.Close()
+	confirm := d.Confirm
+	if confirm == nil {
+		confirm = NewConfirmer()
+	}
 
 	var mu sync.Mutex
 	return daemon.Serve(ctx, d.State, func(ctx context.Context, req daemon.Request) (any, error) {
@@ -33,6 +39,56 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			return svc.Status(ctx), nil
 		case "login":
 			return svc.Login(ctx)
+		case "confirmations":
+			out := confirm.Pending()
+			if out == nil {
+				out = []Confirmation{}
+			}
+			return out, nil
+		case "confirm":
+			var p confirmParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			if p.Approve {
+				if !confirm.Approve(p.ID) {
+					return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ID)
+				}
+			} else if !confirm.Deny(p.ID) {
+				return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ID)
+			}
+			return map[string]bool{"ok": true}, nil
+		case "post":
+			var p postParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			text := strings.TrimSpace(p.Text)
+			if text == "" {
+				return nil, fmt.Errorf("text is required")
+			}
+			target := daemon.TargetText(text)
+			if p.ConfirmID == "" {
+				conf, err := confirm.Request("x_post", target, "post to X:\n"+text)
+				if err != nil {
+					return nil, err
+				}
+				return conf, nil
+			}
+			approved, ok := confirm.Consume(p.ConfirmID)
+			if !ok {
+				return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ConfirmID)
+			}
+			if approved.Kind != "x_post" || approved.Target != target {
+				return nil, fmt.Errorf("confirmation %s was for a different post", p.ConfirmID)
+			}
+			posted, err := svc.Post(ctx, text)
+			if err != nil {
+				logf("post: %v", err)
+				return nil, err
+			}
+			logf("post: %s", posted.URL)
+			return posted, nil
 		case "home":
 			var p struct {
 				Limit int    `json:"limit"`
@@ -72,6 +128,16 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 		}
 		return nil, fmt.Errorf("x: unknown method %q", req.Method)
 	})
+}
+
+type postParams struct {
+	Text      string `json:"text"`
+	ConfirmID string `json:"confirm_id,omitempty"`
+}
+
+type confirmParams struct {
+	ID      string `json:"id"`
+	Approve bool   `json:"approve"`
 }
 
 // CallOnce dials the daemon, performs one call, and closes.

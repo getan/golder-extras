@@ -36,6 +36,13 @@ type HomeResult struct {
 	FetchedAt time.Time `json:"fetched_at"`
 }
 
+// Posted is one published X post.
+type Posted struct {
+	ID   string `json:"id"`
+	URL  string `json:"url"`
+	Text string `json:"text"`
+}
+
 // Status is the local session and browser view.
 type Status struct {
 	LoggedIn    bool   `json:"logged_in"`

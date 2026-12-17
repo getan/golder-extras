@@ -81,12 +81,13 @@ not have to move together.
 | `golder-telegram` | `telegram-v*` | `telegram-v0.3.0` | `golder-telegram_0.3.0_<os>_<arch>.tar.gz` |
 | `golder-netease` | `netease-v*` | `netease-v0.3.12` | `golder-netease_0.3.12_<os>_<arch>.tar.gz` |
 | `golder-bilibili` | `bilibili-v*` | `bilibili-v0.1.19` | `golder-bilibili_0.1.19_<os>_<arch>.tar.gz` |
+| `golder-x` | `x-v*` | `x-v0.1.0` | `golder-x_0.1.0_<os>_<arch>.tar.gz` |
 | `golder-xueqiu` | `xueqiu-v*` | `xueqiu-v0.1.11` | `golder-xueqiu_0.1.11_<os>_<arch>.tar.gz` |
 | `golder-weibo` | `weibo-v*` | `weibo-v0.1.6` | `golder-weibo_0.1.6_<os>_<arch>.tar.gz` |
 
 Telegram and NetEase continue from **0.2.0**, the last joint release, which is
 why their first independent versions were `0.2.1` rather than a new `0.1.0`:
-their numbers must not move backwards. Bilibili, Xueqiu and Weibo started their
+their numbers must not move backwards. Bilibili, X, Xueqiu and Weibo started their
 own `0.1.x` lines.
 
 Archives cover `darwin` and `linux` on `amd64` and `arm64`. Every program is
@@ -196,6 +197,11 @@ and closes the player, and `doctor` reports the playback mode, mpv path, daemon
 version and last play error. A visitor session plays 480P; logging in raises
 the quality ceiling.
 
+`p` opens a plain-text 动态 composer in the TUI (Enter posts, Esc cancels);
+`golder-bilibili post <text>` does the same from the CLI. MCP exposes
+`bili_post`, which returns a confirmation ticket first; approve it with
+`golder-bilibili pending` / `approve <id>`, then call again with `confirm_id`.
+
 **X**
 
 ```sh
@@ -207,8 +213,11 @@ The daemon owns a dedicated browser profile (`chrome-profile/` under the state
 directory), captures `HomeTimeline` GraphQL responses while the real page
 scrolls, and renders the For You feed in the TUI. `r` refreshes, `l` reopens the
 login page, `enter` opens the selected post in the browser, and `j`/`k` move.
-`GOLDER_X_CHROME` overrides the browser binary. Only read-only MCP tools are
-exposed (`x_status`, `x_home`).
+`p` opens a plain-text post composer in the TUI (Enter posts, Esc cancels);
+`golder-x post <text>` posts from the CLI. MCP exposes `x_post`, which returns a
+confirmation ticket first; approve it with `golder-x pending` / `approve <id>`,
+then call again with `confirm_id`. `GOLDER_X_CHROME` overrides the browser
+binary.
 
 **Xueqiu**
 
@@ -322,15 +331,15 @@ with `connect` register themselves in one step.
 |---|---|---|
 | `golder-telegram` | `[mcp.servers.telegram]` | `telegram_*` (10 tools) |
 | `golder-netease` | `[mcp.servers.netease]` | `netease_*` (19 tools) |
-| `golder-bilibili` | `[mcp.servers.bilibili]` | `bili_status`, `bili_popular`, `bili_search`, `bili_info` |
-| `golder-x` | `[mcp.servers.x]` | `x_status`, `x_home` |
+| `golder-bilibili` | `[mcp.servers.bilibili]` | `bili_status`, `bili_popular`, `bili_search`, `bili_info`, `bili_post` |
+| `golder-x` | `[mcp.servers.x]` | `x_status`, `x_home`, `x_post` |
 | `golder-xueqiu` | `[mcp.servers.xueqiu]` | `xueqiu_*` (14 tools: quotes, K-line, watchlists, 组合, holdings, 动态, posts, comments, likes) |
 | `golder-weibo` | `[mcp.servers.weibo]` | `weibo_status`, `weibo_hot`, `weibo_hot_search` |
 
 Message, feed and post content is untrusted data in every program. Outbound
-writes are gated the same way: Telegram send, Xueqiu post/comment/like and
-NetEase like first return a ticket that the person approves in the terminal.
-Bilibili and Weibo are read-only for the agent.
+writes are gated the same way: Telegram send, Xueqiu post/comment/like, NetEase
+like, and Bilibili/X posts first return a ticket that the person approves in the
+terminal. Weibo is read-only for the agent.
 
 `network = false` is deliberate: the adapter only reaches the local daemon
 socket. The daemon, started by you, is what uses the network. Do not put

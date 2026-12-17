@@ -34,6 +34,7 @@ func TestMCPRegistersPlaybackTools(t *testing.T) {
 	}
 	for _, want := range []string{
 		"bili_status", "bili_popular", "bili_search", "bili_info",
+		"bili_post",
 		"bili_play", "bili_pause", "bili_resume", "bili_stop",
 		"bili_seek", "bili_set_volume",
 	} {
@@ -46,5 +47,8 @@ func TestMCPRegistersPlaybackTools(t *testing.T) {
 	// is a different thing from reading status twice.
 	if tool := got["bili_play"]; tool != nil && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
 		t.Errorf("bili_play is advertised read-only")
+	}
+	if tool := got["bili_post"]; tool != nil && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+		t.Errorf("bili_post is advertised read-only")
 	}
 }

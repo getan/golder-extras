@@ -152,7 +152,29 @@ func NewMCPServer(state State) *mcpsrv.Server {
 			err := call(ctx, "volume", p, &st)
 			return st, err
 		})
+	write("bili_post",
+		"Publish a plain-text Bilibili dynamic (动态). Nothing is posted on the first call: it returns a confirmation ticket "+
+			"the person must approve in the terminal (`golder-bilibili pending` then `golder-bilibili approve <id>`), then call again with confirm_id. "+
+			"Requires a signed-in session; posting is public and cannot be undone.",
+		biliPostSchema, func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p postParams
+			if err := mcpsrv.Decode(raw, &p); err != nil {
+				return nil, err
+			}
+			if err := mcpsrv.RequireString("text", p.Text); err != nil {
+				return nil, err
+			}
+			return rawCall(ctx, call, "post", p)
+		})
 	return s
+}
+
+func rawCall(ctx context.Context, call func(context.Context, string, any, any) error, method string, params any) (any, error) {
+	var out json.RawMessage
+	if err := call(ctx, method, params, &out); err != nil {
+		return nil, err
+	}
+	return mcpsrv.RawJSON(out), nil
 }
 
 const emptySchema = `{"type":"object","properties":{},"additionalProperties":false}`
@@ -166,6 +188,7 @@ const bvidSchema = `{"type":"object","properties":{"bvid":{"type":"string","patt
 const seekSchema = `{"type":"object","properties":{"seconds":{"type":"number","minimum":0}},"required":["seconds"],"additionalProperties":false}`
 
 const volumeSchema = `{"type":"object","properties":{"percent":{"type":"integer","minimum":0,"maximum":100}},"required":["percent"],"additionalProperties":false}`
+const biliPostSchema = `{"type":"object","properties":{"text":{"type":"string","minLength":1},"confirm_id":{"type":"string"}},"required":["text"],"additionalProperties":false}`
 
 // playedResult is what a play reports back. The resolution's signed URLs are
 // deliberately dropped: they are session-bound, expire, and would only cost the

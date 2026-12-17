@@ -34,13 +34,15 @@ type TUI struct {
 	cursor        int
 	offset        int
 
-	status Status
-	items  [][]bapi.Video
-	loaded [viewCount]bool
-	query  textinput.Model
-	typing bool
-	msg    string
-	err    error
+	status    Status
+	items     [][]bapi.Video
+	loaded    [viewCount]bool
+	query     textinput.Model
+	typing    bool
+	postInput textinput.Model
+	posting   bool
+	msg       string
+	err       error
 	// errTicks counts how many 2s status ticks the current error stays on
 	// screen. A successful status poll must not clear an action error early.
 	errTicks int
@@ -68,6 +70,11 @@ type listMsg struct {
 type actionMsg struct {
 	st Status
 	er error
+}
+
+type postDoneMsg struct {
+	url string
+	er  error
 }
 
 // playbackMsg carries the tea.Cmd that hands the terminal to mpv. It is a
@@ -120,11 +127,16 @@ func newTUI(ctx context.Context, state State) *TUI {
 	ti.Placeholder = "搜索视频…"
 	ti.CharLimit = 120
 	ti.Prompt = "⌕ "
+	pi := textinput.New()
+	pi.Placeholder = "发布纯文本动态…"
+	pi.CharLimit = 2000
+	pi.Prompt = "✎ "
 	return &TUI{
-		ctx:   ctx,
-		state: state,
-		query: ti,
-		items: make([][]bapi.Video, viewCount),
+		ctx:       ctx,
+		state:     state,
+		query:     ti,
+		postInput: pi,
+		items:     make([][]bapi.Video, viewCount),
 	}
 }
 
@@ -235,6 +247,29 @@ func (m *TUI) call(method string, params any) tea.Cmd {
 	}
 }
 
+// postDynamic publishes a plain-text dynamic. The person pressed p and Enter
+// here, so this terminal command requests and consumes the confirmation ticket
+// in one action; MCP callers can only obtain the ticket step.
+func (m *TUI) postDynamic(text string) tea.Cmd {
+	return func() tea.Msg {
+		var conf Confirmation
+		if err := CallOnce(m.ctx, m.state, "post", postParams{Text: text}, &conf); err != nil {
+			return postDoneMsg{er: err}
+		}
+		var ok map[string]bool
+		if err := CallOnce(m.ctx, m.state, "confirm",
+			confirmParams{ID: conf.ID, Approve: true}, &ok); err != nil {
+			return postDoneMsg{er: err}
+		}
+		var posted bapi.DynamicPost
+		if err := CallOnce(m.ctx, m.state, "post",
+			postParams{Text: text, ConfirmID: conf.ID}, &posted); err != nil {
+			return postDoneMsg{er: err}
+		}
+		return postDoneMsg{url: posted.URL}
+	}
+}
+
 func (m *TUI) list(v int) []bapi.Video {
 	if v < 0 || v >= viewCount {
 		return nil
@@ -339,6 +374,14 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.msg = ""
 		}
 		return m, m.refreshStatus()
+	case postDoneMsg:
+		if msg.er != nil {
+			m.showErr(msg.er)
+		} else {
+			m.clearErr()
+			m.msg = "已发布动态: " + msg.url
+		}
+		return m, nil
 	case playbackMsg:
 		m.status.Now = &msg.res.Now
 		m.msg = fmt.Sprintf("播放中：%s", TitleFor(msg.res.Now))
@@ -379,6 +422,26 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.posting {
+		switch msg.String() {
+		case "esc":
+			m.posting = false
+			m.postInput.Blur()
+			return m, nil
+		case "enter":
+			text := strings.TrimSpace(m.postInput.Value())
+			m.posting = false
+			m.postInput.Blur()
+			if text == "" {
+				m.msg = "发布内容为空"
+				return m, nil
+			}
+			return m, m.postDynamic(text)
+		}
+		var cmd tea.Cmd
+		m.postInput, cmd = m.postInput.Update(msg)
+		return m, cmd
+	}
 	if m.typing {
 		switch msg.String() {
 		case "esc":
@@ -420,6 +483,12 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setView(viewSearch)
 		m.typing = true
 		return m, m.query.Focus()
+	case "p":
+		m.typing = false
+		m.query.Blur()
+		m.posting = true
+		m.postInput.Reset()
+		return m, m.postInput.Focus()
 	case "j", "down":
 		return m, m.move(1)
 	case "k", "up":
@@ -561,12 +630,14 @@ func (m *TUI) View() string {
 		}
 	}
 	b.WriteString("\n")
-	if m.typing {
+	if m.posting {
+		b.WriteString(m.postInput.View() + "  (Enter 发布动态 · Esc 取消)\n")
+	} else if m.typing {
 		b.WriteString(m.query.View() + "\n")
 	} else if m.view == viewSearch && strings.TrimSpace(m.query.Value()) != "" {
 		b.WriteString(styleDim.Render("⌕ "+m.query.Value()+"  (/ 修改)") + "\n")
 	} else {
-		b.WriteString(styleDim.Render("⌕ / 搜索 · enter 播放 · r 刷新 · space 暂停 · ←/→ 快退快进") + "\n")
+		b.WriteString(styleDim.Render("⌕ / 搜索 · p 发帖 · enter 播放 · r 刷新 · space 暂停 · ←/→ 快退快进") + "\n")
 	}
 	rows := m.list(m.view)
 	h := m.listHeight()

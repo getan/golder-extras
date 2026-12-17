@@ -37,6 +37,7 @@ func waitForIdentity(ctx context.Context, c *bapi.Client) (bapi.Account, string,
 type Daemon struct {
 	State    State
 	API      *bapi.Client
+	Confirm  *Confirmer
 	Shutdown func()
 }
 
@@ -62,6 +63,10 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 	// That is what keeps the launching pane usable while a video plays: Enter
 	// on another row just replaces the entry in this player.
 	svc := &Service{api: client}
+	confirm := d.Confirm
+	if confirm == nil {
+		confirm = NewConfirmer()
+	}
 	svc.openPlayer = func() (player.Player, error) {
 		p, err := player.NewWith(ctx, filepath.Join(d.State.Dir, "player.sock"), player.Options{Video: true})
 		if err != nil {
@@ -203,6 +208,37 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				return nil, err
 			}
 			return svc.SetCookie(ctx, p.Cookie)
+		case "confirmations":
+			out := confirm.Pending()
+			if out == nil {
+				out = []Confirmation{}
+			}
+			return out, nil
+		case "confirm":
+			var p confirmParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			if p.Approve {
+				if !confirm.Approve(p.ID) {
+					return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ID)
+				}
+			} else if !confirm.Deny(p.ID) {
+				return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ID)
+			}
+			return map[string]bool{"ok": true}, nil
+		case "post":
+			var p postParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			res, err := postAction(ctx, confirm, svc.Post, p.Text, p.ConfirmID)
+			if err != nil {
+				logf("post: %v", err)
+			} else if posted, ok := res.(bapi.DynamicPost); ok {
+				logf("post: %s", posted.URL)
+			}
+			return res, err
 		case "shutdown":
 			if d.Shutdown != nil {
 				d.Shutdown()

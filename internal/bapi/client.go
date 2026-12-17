@@ -24,6 +24,7 @@ const (
 	apiBase     = "https://api.bilibili.com"
 	webBase     = "https://www.bilibili.com"
 	passportURL = "https://passport.bilibili.com"
+	vcBaseURL   = "https://api.vc.bilibili.com"
 	minInterval = 350 * time.Millisecond
 
 	// biliAppKey/biliAppSec are the published web credentials the site itself
@@ -47,6 +48,7 @@ type Client struct {
 	apiBase     string
 	webBase     string
 	passportURL string
+	vcBase      string
 
 	mu     sync.Mutex
 	last   time.Time
@@ -77,6 +79,7 @@ func New(dir string) *Client {
 		apiBase:     apiBase,
 		webBase:     webBase,
 		passportURL: passportURL,
+		vcBase:      vcBaseURL,
 	}
 }
 
@@ -170,7 +173,11 @@ func (c *Client) seed(saved []*http.Cookie) {
 
 // hosts lists every origin that shares the session cookie jar.
 func (c *Client) hosts() []string {
-	return []string{c.webBase, c.apiBase, c.passportURL, "https://m.bilibili.com"}
+	vc := c.vcBase
+	if vc == "" {
+		vc = vcBaseURL
+	}
+	return []string{c.webBase, c.apiBase, c.passportURL, "https://m.bilibili.com", vc}
 }
 
 // jarAt returns the cookies the jar would send to one origin.
@@ -284,6 +291,16 @@ func (c *Client) HasSession() bool {
 		}
 	}
 	return false
+}
+
+// CSRFToken returns bili_jct, required by Bilibili's write endpoints.
+func (c *Client) CSRFToken() string {
+	for _, ck := range c.jarCookies() {
+		if ck.Name == "bili_jct" && ck.Value != "" {
+			return ck.Value
+		}
+	}
+	return ""
 }
 
 // Account reports the cached identity (no network).
