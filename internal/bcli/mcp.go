@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
+	"sync"
 
 	"github.com/getan/golder-extras/internal/bapi"
+	"github.com/getan/golder-extras/internal/daemon"
 	"github.com/getan/golder-extras/internal/mcpsrv"
 )
 
@@ -14,9 +17,38 @@ import (
 // cookie of its own: every call goes to the daemon, so an agent and the person
 // share one session and one player.
 func NewMCPServer(state State) *mcpsrv.Server {
+	return newMCPServer(state, ensureMCPDaemon, CallOnce)
+}
+
+// ensureMCPDaemon makes the MCP adapter obey the same executable-stamp check as
+// `up` and `login`. Without it, upgrading golder-bilibili left an old daemon
+// running and every MCP playback call kept reaching its stale player code —
+// including the version that could not recover after mpv's socket disappeared.
+func ensureMCPDaemon(ctx context.Context, state State) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	_, err = daemon.EnsureRunning(ctx, state, exe, "--state", state.Dir)
+	return err
+}
+
+// newMCPServer separates the daemon lifecycle check from the wire handlers so a
+// regression test can assert that every tool call ensures the daemon first.
+func newMCPServer(state State, ensure func(context.Context, State) error, callOnce func(context.Context, State, string, any, any) error) *mcpsrv.Server {
 	s := mcpsrv.New("golder-bilibili", Version)
+	var ensureMu sync.Mutex
 	call := func(ctx context.Context, method string, params, out any) error {
-		return CallOnce(ctx, state, method, params, out)
+		// EnsureRunning dials, compares the executable stamp and may restart the
+		// daemon. Serialize that check so two simultaneous MCP calls cannot both
+		// stop/start the same daemon; the actual request stays outside the lock.
+		ensureMu.Lock()
+		err := ensure(ctx, state)
+		ensureMu.Unlock()
+		if err != nil {
+			return fmt.Errorf("ensure bilibili daemon: %w", err)
+		}
+		return callOnce(ctx, state, method, params, out)
 	}
 	read := func(name, desc, schema string, fn func(context.Context, json.RawMessage) (any, error)) {
 		s.Add(mcpsrv.Tool{Name: name, Description: desc, Schema: json.RawMessage(schema),
