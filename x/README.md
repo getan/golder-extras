@@ -43,7 +43,8 @@ override `GOLDER_X_LOGIN_COOLDOWN` (for example `0` to disable) if needed.
 - `r` refresh the For You timeline
 - `l` reopen the login page
 - `p` compose a text post (Enter posts, Esc cancels)
-- `enter` / `o` open the selected post in the browser
+- `enter` open the selected post detail view in the TUI (`Esc` back, `j`/`k` scroll, `o` open in browser)
+- `o` open the selected post in the browser
 - `j` / `k` move
 - `q` exit and stop the daemon and its browser
 

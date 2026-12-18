@@ -21,6 +21,8 @@ type TUI struct {
 	width, height  int
 	posts          []Post
 	cursor, offset int
+	detail         bool
+	detailScroll   int
 	status         Status
 	loading        bool
 	autoTried      bool
@@ -257,19 +259,48 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.postInput.Reset()
 		return m, m.postInput.Focus()
 	case "j", "down":
+		if m.detail {
+			m.scrollDetail(1)
+			return m, nil
+		}
 		m.cursor++
 		m.clamp()
 	case "k", "up":
+		if m.detail {
+			m.scrollDetail(-1)
+			return m, nil
+		}
 		m.cursor--
 		m.clamp()
 	case "g":
+		if m.detail {
+			m.detailScroll = 0
+			return m, nil
+		}
 		m.cursor, m.offset = 0, 0
 	case "G":
+		if m.detail {
+			m.detailScroll = m.detailMaxScroll()
+			return m, nil
+		}
 		m.cursor = len(m.posts) - 1
 		m.clamp()
-	case "enter", "o":
+	case "enter":
+		if m.detail {
+			return m, nil
+		}
+		if m.cursor >= 0 && m.cursor < len(m.posts) {
+			m.detail = true
+			m.detailScroll = 0
+		}
+		return m, nil
+	case "o":
 		return m, m.openSelected()
 	case "esc":
+		if m.detail {
+			m.detail = false
+			m.detailScroll = 0
+		}
 		return m, nil
 	}
 	return m, nil
@@ -305,15 +336,23 @@ func (m *TUI) clamp() {
 }
 
 var (
-	styleTitle  = lipgloss.NewStyle().Bold(true)
-	styleActive = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	styleDim    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-	styleErr    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	styleTitle         = lipgloss.NewStyle().Bold(true)
+	styleActive        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	styleAuthor        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
+	styleContent       = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
+	styleContentSelect = lipgloss.NewStyle().Foreground(lipgloss.Color("255"))
+	styleURL           = lipgloss.NewStyle().Underline(true).Foreground(lipgloss.Color("39"))
+	styleDim           = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	styleErr           = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	stylePlain         = lipgloss.NewStyle()
 )
 
 func (m *TUI) View() string {
 	if m.width == 0 {
 		return "loading…"
+	}
+	if m.detail {
+		return m.detailView()
 	}
 	var b strings.Builder
 	session := "未登录"
@@ -326,7 +365,7 @@ func (m *TUI) View() string {
 		session += " · 加载中…"
 	}
 	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("X 推荐流"),
-		styleDim.Render(session), styleDim.Render("enter 打开 · r 刷新 · l 登录 · p 发帖 · j/k 移动 · q 退出"))
+		styleDim.Render(session), styleDim.Render("enter 详情 · o 打开 · r 刷新 · l 登录 · p 发帖 · j/k 移动 · q 退出"))
 
 	per := m.postsPerPage()
 	m.clamp()
@@ -347,32 +386,233 @@ func (m *TUI) View() string {
 				continue
 			}
 			p := m.posts[i]
-			head := postHeadline(p)
-			body := clipDisplay(strings.ReplaceAll(p.Text, "\n", " "), maxInt(m.width-4, 10))
-			if i == m.cursor {
-				b.WriteString(styleActive.Render("› "+head) + "\n")
-				b.WriteString(styleActive.Render("  "+body) + "\n")
-			} else {
-				b.WriteString("  " + head + "\n")
-				b.WriteString("  " + body + "\n")
-			}
+			selected := i == m.cursor
+			b.WriteString(postAuthorLine(p, selected, m.width) + "\n")
+			b.WriteString(postContentLine(p, selected, m.width) + "\n")
 		}
 	}
 	if m.posting {
 		b.WriteString(clipDisplay(m.postInput.View()+"  (Enter 发布 · Esc 取消)", maxInt(m.width, 10)))
 		return padToHeight(b.String(), m.height)
 	}
+	b.WriteString(clipDisplay(m.statusText(), maxInt(m.width, 10)))
+	return padToHeight(b.String(), m.height)
+}
+
+func (m *TUI) statusText() string {
 	status := "等待操作"
 	if m.msg != "" {
 		status = m.msg
 	}
 	if m.err != nil {
-		status = styleErr.Render("错误: " + m.err.Error())
-	} else if m.status.Message != "" {
+		return styleErr.Render("错误: " + m.err.Error())
+	}
+	if m.status.Message != "" {
 		status = m.status.Message + " · " + status
 	}
-	b.WriteString(clipDisplay(status, maxInt(m.width, 10)))
+	return status
+}
+
+type tuiSegment struct {
+	text  string
+	style lipgloss.Style
+}
+
+func renderTuiSegments(width int, segs ...tuiSegment) string {
+	width = maxInt(width, 1)
+	remain := width
+	var b strings.Builder
+	for _, seg := range segs {
+		if seg.text == "" || remain <= 0 {
+			continue
+		}
+		text := seg.text
+		if lipgloss.Width(text) > remain {
+			text = clipDisplay(text, remain)
+		}
+		b.WriteString(seg.style.Render(text))
+		remain -= lipgloss.Width(text)
+		if remain <= 0 {
+			break
+		}
+	}
+	return b.String()
+}
+
+func postAuthorLine(p Post, selected bool, width int) string {
+	who := p.Author
+	if who == "" {
+		who = "?"
+	}
+	marker := tuiSegment{"  ", stylePlain}
+	authorStyle := styleAuthor
+	if selected {
+		marker = tuiSegment{"› ", styleActive}
+		authorStyle = styleActive
+	}
+	segs := []tuiSegment{marker}
+	if p.Repost && p.RepostedBy != "" {
+		segs = append(segs, tuiSegment{"↻ @" + p.RepostedBy + " 转推  ", styleDim})
+	}
+	segs = append(segs, tuiSegment{who, authorStyle})
+	if p.Handle != "" {
+		segs = append(segs, tuiSegment{" @" + p.Handle, styleDim})
+	}
+	if !p.CreatedAt.IsZero() {
+		segs = append(segs, tuiSegment{" · " + p.CreatedAt.Local().Format("01-02 15:04"), styleDim})
+	}
+	if p.Likes > 0 || p.Reposts > 0 || p.Replies > 0 {
+		segs = append(segs, tuiSegment{fmt.Sprintf("  ♥%d ↻%d 💬%d", p.Likes, p.Reposts, p.Replies), styleDim})
+	}
+	return renderTuiSegments(width, segs...)
+}
+
+func postContentLine(p Post, selected bool, width int) string {
+	width = maxInt(width, 10)
+	body := strings.TrimSpace(strings.ReplaceAll(p.Text, "\n", " "))
+	if body == "" && len(p.Media) > 0 {
+		body = "[图片/视频]"
+	}
+	body = clipDisplay(body, maxInt(width-4, 4))
+	contentStyle := styleContent
+	if selected {
+		contentStyle = styleContentSelect
+	}
+	return styleDim.Render("  │ ") + contentStyle.Render(body)
+}
+
+func (m *TUI) detailView() string {
+	width := maxInt(m.width, 10)
+	lines := m.detailLines(width)
+	bodyH := maxInt(m.height-2, 1)
+	maxScroll := maxInt(len(lines)-bodyH, 0)
+	if m.detailScroll < 0 {
+		m.detailScroll = 0
+	}
+	if m.detailScroll > maxScroll {
+		m.detailScroll = maxScroll
+	}
+	var b strings.Builder
+	title := "X 帖子详情"
+	if maxScroll > 0 {
+		title += fmt.Sprintf(" · %d%%", (m.detailScroll*100)/maxScroll)
+	}
+	fmt.Fprintf(&b, "%s  %s\n", styleTitle.Render(title), styleDim.Render("Esc 返回 · o 浏览器打开 · j/k 滚动"))
+	for i := 0; i < bodyH; i++ {
+		idx := m.detailScroll + i
+		if idx < len(lines) {
+			b.WriteString(lines[idx])
+		}
+		b.WriteString("\n")
+	}
+	status := m.statusText()
+	if maxScroll > 0 {
+		status = fmt.Sprintf("滚动 %d/%d · %s", m.detailScroll, maxScroll, status)
+	}
+	b.WriteString(clipDisplay(status, width))
 	return padToHeight(b.String(), m.height)
+}
+
+func (m *TUI) detailLines(width int) []string {
+	if m.cursor < 0 || m.cursor >= len(m.posts) {
+		return []string{styleDim.Render("没有可查看的帖子")}
+	}
+	p := m.posts[m.cursor]
+	width = maxInt(width, 12)
+	contentW := maxInt(width-4, 8)
+	var lines []string
+	if p.Repost && p.RepostedBy != "" {
+		lines = append(lines, styleDim.Render(clipDisplay("↻ @"+p.RepostedBy+" 转推", width)))
+	}
+	who := p.Author
+	if who == "" {
+		who = "?"
+	}
+	segs := []tuiSegment{{who, styleAuthor}}
+	if p.Handle != "" {
+		segs = append(segs, tuiSegment{" @" + p.Handle, styleDim})
+	}
+	if !p.CreatedAt.IsZero() {
+		segs = append(segs, tuiSegment{" · " + p.CreatedAt.Local().Format("2006-01-02 15:04"), styleDim})
+	}
+	lines = append(lines, renderTuiSegments(width, segs...))
+	stats := fmt.Sprintf("♥ %d   ↻ %d   💬 %d   ❝ %d   👁 %d", p.Likes, p.Reposts, p.Replies, p.Quotes, p.Views)
+	lines = append(lines, styleDim.Render(clipDisplay(stats, width)))
+	lines = append(lines, "")
+	text := strings.TrimSpace(p.Text)
+	if text == "" {
+		text = "（无文本）"
+	}
+	for _, l := range wrapTUI(text, contentW) {
+		if l == "" {
+			lines = append(lines, "")
+			continue
+		}
+		lines = append(lines, "  "+styleContent.Render(l))
+	}
+	if len(p.Media) > 0 {
+		lines = append(lines, "")
+		for _, media := range p.Media {
+			label := "[图片]"
+			if strings.EqualFold(media.Type, "video") || strings.EqualFold(media.Type, "animated_gif") {
+				label = "[视频]"
+			}
+			lines = append(lines, styleDim.Render(label+" ")+styleURL.Render(clipDisplay(media.URL, maxInt(width-8, 4))))
+		}
+	}
+	if p.URL != "" {
+		lines = append(lines, "")
+		lines = append(lines, styleDim.Render("原帖: ")+styleURL.Render(clipDisplay(p.URL, maxInt(width-8, 4))))
+	}
+	return lines
+}
+
+func (m *TUI) detailMaxScroll() int {
+	lines := m.detailLines(maxInt(m.width, 10))
+	bodyH := maxInt(m.height-2, 1)
+	return maxInt(len(lines)-bodyH, 0)
+}
+
+func (m *TUI) scrollDetail(delta int) {
+	m.detailScroll += delta
+	if m.detailScroll < 0 {
+		m.detailScroll = 0
+	}
+	if maxScroll := m.detailMaxScroll(); m.detailScroll > maxScroll {
+		m.detailScroll = maxScroll
+	}
+}
+
+func wrapTUI(s string, n int) []string {
+	if n < 1 {
+		n = 1
+	}
+	var out []string
+	for _, para := range strings.Split(s, "\n") {
+		if para == "" {
+			out = append(out, "")
+			continue
+		}
+		var line strings.Builder
+		w := 0
+		for _, r := range para {
+			rw := lipgloss.Width(string(r))
+			if w+rw > n && line.Len() > 0 {
+				out = append(out, line.String())
+				line.Reset()
+				w = 0
+			}
+			line.WriteRune(r)
+			w += rw
+		}
+		if line.Len() > 0 {
+			out = append(out, line.String())
+		}
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
 }
 
 func postHeadline(p Post) string {
