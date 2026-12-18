@@ -12,3 +12,6 @@ session.json
 daemon.token
 daemon.pid
 *.sock
+chrome-profile/
+chrome-login-profile/
+login-cooldown

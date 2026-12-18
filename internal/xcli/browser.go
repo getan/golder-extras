@@ -210,6 +210,13 @@ func ChromeProxy() string {
 	return ""
 }
 
+// ChromePrivacyArgs returns Chromium flags that keep proxied traffic from
+// leaking around the proxy. X needs a stable proxy identity, so interactive
+// login panes and the daemon apply the same WebRTC policy.
+func ChromePrivacyArgs() []string {
+	return []string{"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"}
+}
+
 func chromeLaunchArgs(profile string, headless bool) []string {
 	return chromeLaunchArgsWithProxy(profile, headless, ChromeProxy())
 }
@@ -225,6 +232,7 @@ func chromeLaunchArgsWithProxy(profile string, headless bool, proxy string) []st
 		"--remote-allow-origins=*",
 		"--window-size=1280,900",
 	}
+	args = append(args, ChromePrivacyArgs()...)
 	if headless {
 		args = append(args, "--headless=new")
 	}

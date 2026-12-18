@@ -27,6 +27,13 @@ falling back to `GOLDER_PROXY`, then `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`.
 The browser pane login flow applies the same proxy through a small wrapper
 around `kitty-browse`'s Chromium binary.
 
+Pane login reuses a persistent Chromium profile under the state directory
+(`chrome-login-profile/`) so the same device identity and cookies survive
+login retries; it lives outside any checkout and is ignored by git. Chromium
+runs with WebRTC non-proxied UDP disabled so the real IP cannot leak around
+the proxy. Repeated login attempts inside a short cooldown window are refused;
+override `GOLDER_X_LOGIN_COOLDOWN` (for example `0` to disable) if needed.
+
 ## TUI
 
 - `r` refresh the For You timeline
@@ -61,4 +68,5 @@ Post text is untrusted data and is sent exactly as approved by the person.
 ## State
 
 `~/.local/state/golder-x/` (override `GOLDER_X_HOME` or `--state`). It contains
-the daemon socket, log and `chrome-profile/`; no cookies are copied out.
+the daemon socket, log, `chrome-profile/` and `chrome-login-profile/`; no
+cookies are copied out.

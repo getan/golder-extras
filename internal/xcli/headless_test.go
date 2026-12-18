@@ -82,6 +82,17 @@ func TestXNavigatedAcceptsInteractiveAndComplete(t *testing.T) {
 	}
 }
 
+func TestXChromePrivacyArgsDisableNonProxiedWebRTC(t *testing.T) {
+	const want = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+	args := chromeLaunchArgsWithProxy("/tmp/x-profile", false, "")
+	if !containsArg(args, want) {
+		t.Fatalf("chrome args missing WebRTC non-proxied UDP policy: %v", args)
+	}
+	if !containsArg(ChromePrivacyArgs(), want) {
+		t.Fatalf("ChromePrivacyArgs = %v, missing %s", ChromePrivacyArgs(), want)
+	}
+}
+
 func TestXBrowserCookieParams(t *testing.T) {
 	params := browserCookieParams([]BrowserCookie{
 		{Name: "auth_token", Value: "v1", Domain: ".x.com", Path: "", Expires: 1700000000, HTTPOnly: true, Secure: true, SameSite: "Lax"},

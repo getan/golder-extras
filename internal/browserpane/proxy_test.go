@@ -7,10 +7,11 @@ import (
 	"testing"
 )
 
-func TestWriteChromeProxyWrapper(t *testing.T) {
+func TestWriteChromeWrapper(t *testing.T) {
 	dir := t.TempDir()
 	chrome := "/Applications/Chromium.app/Contents/MacOS/Chromium"
-	path, err := writeChromeProxyWrapper(dir, chrome, "http://127.0.0.1:7897")
+	path, err := writeChromeWrapper(dir, chrome, "http://127.0.0.1:7897",
+		[]string{"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +24,9 @@ func TestWriteChromeProxyWrapper(t *testing.T) {
 		t.Fatalf("wrapper must be a sh script: %q", script)
 	}
 	if !strings.Contains(script, chrome) || !strings.Contains(script, "--proxy-server=") ||
-		!strings.Contains(script, "http://127.0.0.1:7897") || !strings.Contains(script, `"$@"`) {
+		!strings.Contains(script, "http://127.0.0.1:7897") ||
+		!strings.Contains(script, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp") ||
+		!strings.Contains(script, `"$@"`) {
 		t.Fatalf("wrapper script missing chrome/proxy/args: %q", script)
 	}
 	info, err := os.Stat(path)
@@ -33,7 +36,7 @@ func TestWriteChromeProxyWrapper(t *testing.T) {
 	if info.Mode().Perm() != 0o700 {
 		t.Fatalf("wrapper mode = %o, want 700", info.Mode().Perm())
 	}
-	if filepath.Base(path) != "chrome-proxy.sh" {
+	if filepath.Base(path) != "chrome-wrapper.sh" {
 		t.Fatalf("wrapper path = %s", path)
 	}
 }

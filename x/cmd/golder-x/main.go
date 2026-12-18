@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -217,13 +219,25 @@ func login(ctx context.Context, state xcli.State, out io.Writer) error {
 		fmt.Fprintln(out, "已登录 X。")
 		return nil
 	}
+	if wait := loginCooldownRemaining(state); wait > 0 {
+		return fmt.Errorf("登录尝试过于频繁，请等待 %s 后再试（避免频繁登录触发 X 风控）", wait.Round(time.Second))
+	}
+	if err := recordLoginAttempt(state); err != nil {
+		fmt.Fprintf(out, "记录登录冷却时间失败: %v\n", err)
+	}
 	if browserpane.Available() {
+		profileDir := loginProfileDir(state)
 		handled, err := loginInPane(ctx, out,
 			func(ctx context.Context, url string) (loginPane, error) {
+				if err := os.MkdirAll(profileDir, 0o700); err != nil {
+					return nil, fmt.Errorf("create X login profile: %w", err)
+				}
 				sess, err := browserpane.Open(ctx, browserpane.Options{
-					URL:   url,
-					Name:  "x-login",
-					Proxy: xcli.ChromeProxy(),
+					URL:        url,
+					Name:       "x-login",
+					Proxy:      xcli.ChromeProxy(),
+					ChromeArgs: xcli.ChromePrivacyArgs(),
+					ProfileDir: profileDir,
 				})
 				if err != nil {
 					return nil, err
@@ -238,6 +252,53 @@ func login(ctx context.Context, state xcli.State, out io.Writer) error {
 		}
 	}
 	return chromeLogin(ctx, state, out)
+}
+
+func loginProfileDir(state xcli.State) string {
+	return filepath.Join(state.Dir, "chrome-login-profile")
+}
+
+func loginCooldownPath(state xcli.State) string {
+	return filepath.Join(state.Dir, "login-cooldown")
+}
+
+func loginCooldown() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("GOLDER_X_LOGIN_COOLDOWN")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
+			return d
+		}
+	}
+	return 2 * time.Minute
+}
+
+func loginCooldownRemaining(state xcli.State) time.Duration {
+	raw, err := os.ReadFile(loginCooldownPath(state))
+	if err != nil {
+		return 0
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	cooldown := loginCooldown()
+	if cooldown <= 0 {
+		return 0
+	}
+	elapsed := time.Since(time.Unix(sec, 0))
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed < cooldown {
+		return cooldown - elapsed
+	}
+	return 0
+}
+
+func recordLoginAttempt(state xcli.State) error {
+	if err := os.MkdirAll(state.Dir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(loginCooldownPath(state), []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o600)
 }
 
 // loginInPane opens a visible browser pane, waits for X's auth_token cookie,

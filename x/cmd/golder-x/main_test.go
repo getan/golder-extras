@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -217,5 +219,47 @@ func TestXBrowserCookiesFromPanePreservesFields(t *testing.T) {
 	if c.Name != "auth_token" || c.Value != "v1" || c.Domain != ".x.com" || c.Path != "/" ||
 		c.Expires != 1700000000 || !c.HTTPOnly || !c.Secure || c.Session || c.SameSite != "Lax" {
 		t.Fatalf("converted cookie = %+v", c)
+	}
+}
+
+func TestXLoginProfileDirLivesUnderStateDir(t *testing.T) {
+	state, err := xcli.OpenState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := loginProfileDir(state)
+	if filepath.Dir(dir) != state.Dir || filepath.Base(dir) != "chrome-login-profile" {
+		t.Fatalf("loginProfileDir = %q, want under state dir %q", dir, state.Dir)
+	}
+	if rel, err := filepath.Rel(state.Dir, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Fatalf("login profile escapes state dir: rel=%q err=%v", rel, err)
+	}
+}
+
+func TestXLoginCooldown(t *testing.T) {
+	state, err := xcli.OpenState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOLDER_X_LOGIN_COOLDOWN", "1m")
+	if wait := loginCooldownRemaining(state); wait != 0 {
+		t.Fatalf("initial cooldown = %v, want 0", wait)
+	}
+	if err := recordLoginAttempt(state); err != nil {
+		t.Fatal(err)
+	}
+	if wait := loginCooldownRemaining(state); wait <= 0 || wait > time.Minute {
+		t.Fatalf("after attempt cooldown = %v, want (0, 1m]", wait)
+	}
+	info, err := os.Stat(loginCooldownPath(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("cooldown file mode = %o, want 600", info.Mode().Perm())
+	}
+	t.Setenv("GOLDER_X_LOGIN_COOLDOWN", "0")
+	if wait := loginCooldownRemaining(state); wait != 0 {
+		t.Fatalf("disabled cooldown = %v, want 0", wait)
 	}
 }

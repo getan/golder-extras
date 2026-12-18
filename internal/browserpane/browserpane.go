@@ -71,6 +71,8 @@ type Options struct {
 	// Proxy, when set, is passed to Chromium as --proxy-server through a small
 	// wrapper script, because kitty-browse has no dedicated proxy flag.
 	Proxy string
+	// ChromeArgs are extra Chromium flags passed through the same wrapper.
+	ChromeArgs []string
 	// ProfileDir is a persistent Chromium profile. Empty creates a temporary
 	// one inside the pane's private directory and deletes it on Close.
 	ProfileDir string
@@ -148,13 +150,14 @@ func Open(ctx context.Context, opts Options) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create browser pane directory: %w", err)
 	}
-	if proxy := strings.TrimSpace(opts.Proxy); proxy != "" {
+	proxy := strings.TrimSpace(opts.Proxy)
+	if proxy != "" || len(opts.ChromeArgs) > 0 {
 		baseChrome := chrome
 		if baseChrome == "" {
 			baseChrome = findDefaultChrome()
 		}
 		if baseChrome != "" {
-			wrapper, wrapErr := writeChromeProxyWrapper(workDir, baseChrome, proxy)
+			wrapper, wrapErr := writeChromeWrapper(workDir, baseChrome, proxy, opts.ChromeArgs)
 			if wrapErr != nil {
 				_ = os.RemoveAll(workDir)
 				return nil, wrapErr
@@ -377,19 +380,29 @@ func findDefaultChrome() string {
 	return ""
 }
 
-// writeChromeProxyWrapper writes an executable shim that launches Chrome with
-// --proxy-server while forwarding kitty-browse's own Chromium arguments.
-func writeChromeProxyWrapper(dir, chrome, proxy string) (string, error) {
-	if dir == "" || strings.TrimSpace(chrome) == "" || strings.TrimSpace(proxy) == "" {
-		return "", errors.New("chrome proxy wrapper requires dir, chrome and proxy")
+// writeChromeWrapper writes an executable shim that launches Chrome with a
+// proxy (when set) and extra flags while forwarding kitty-browse's own
+// Chromium arguments.
+func writeChromeWrapper(dir, chrome, proxy string, extraArgs []string) (string, error) {
+	if dir == "" || strings.TrimSpace(chrome) == "" {
+		return "", errors.New("chrome wrapper requires dir and chrome")
 	}
 	shield := func(s string) string {
 		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 	}
-	path := filepath.Join(dir, "chrome-proxy.sh")
-	script := "#!/bin/sh\nexec " + shield(chrome) + " --proxy-server=" + shield(strings.TrimSpace(proxy)) + ` "$@"` + "\n"
+	parts := []string{"exec " + shield(chrome)}
+	if p := strings.TrimSpace(proxy); p != "" {
+		parts = append(parts, "--proxy-server="+shield(p))
+	}
+	for _, arg := range extraArgs {
+		if arg = strings.TrimSpace(arg); arg != "" {
+			parts = append(parts, shield(arg))
+		}
+	}
+	path := filepath.Join(dir, "chrome-wrapper.sh")
+	script := "#!/bin/sh\n" + strings.Join(parts, " ") + ` "$@"` + "\n"
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
-		return "", fmt.Errorf("write chrome proxy wrapper: %w", err)
+		return "", fmt.Errorf("write chrome wrapper: %w", err)
 	}
 	return path, nil
 }
