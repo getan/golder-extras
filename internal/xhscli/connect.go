@@ -51,7 +51,8 @@ func SharedStateDir() (string, bool, error) {
 	return filepath.Join(home, ".local", "state", "golder-xhs"), true, nil
 }
 
-// ConnectGolder registers this binary as a Golder MCP source and enables it.
+// ConnectGolder registers this binary as a Golder MCP source, enables it, and
+// discovers its tool catalog for new sessions.
 func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -74,19 +75,7 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 		}
 	}
 
-	mcpArgs := []string{"mcp"}
-	if !persistent && targetDir != "" {
-		mcpArgs = append(mcpArgs, "--state", targetDir)
-	}
-	remove := []string{"mcp", "remove", mcpID, "--yes"}
-	add := []string{"mcp", "add", mcpID, "--transport", "stdio"}
-	if persistent {
-		add = append(add, "--state-dir")
-	}
-	add = append(add, "--yes", "--", exe)
-	add = append(add, mcpArgs...)
-	enable := []string{"mcp", "enable", mcpID, "--yes"}
-	steps := [][]string{remove, add, enable}
+	steps := connectSteps(exe, targetDir, persistent)
 	if dryRun {
 		for _, step := range steps {
 			fmt.Fprintln(out, "golder", strings.Join(step, " "))
@@ -110,4 +99,22 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 	}
 	fmt.Fprintln(out, "connected: Golder now sees this daemon as mcp:xhs (takes effect in new sessions)")
 	return nil
+}
+
+// connectSteps builds the Golder commands for one registration.
+func connectSteps(exe, targetDir string, persistent bool) [][]string {
+	mcpArgs := []string{"mcp"}
+	if !persistent && targetDir != "" {
+		mcpArgs = append(mcpArgs, "--state", targetDir)
+	}
+	remove := []string{"mcp", "remove", mcpID, "--yes"}
+	add := []string{"mcp", "add", mcpID, "--transport", "stdio"}
+	if persistent {
+		add = append(add, "--state-dir")
+	}
+	add = append(add, "--yes", "--", exe)
+	add = append(add, mcpArgs...)
+	enable := []string{"mcp", "enable", mcpID, "--yes"}
+	connect := []string{"mcp", "connect", mcpID}
+	return [][]string{remove, add, enable, connect}
 }

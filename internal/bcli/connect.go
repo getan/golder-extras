@@ -39,10 +39,15 @@ func connectSteps(exe, stateDir string, persistent bool) [][]string {
 	add = append(add, "--yes", "--", exe)
 	add = append(add, args...)
 	enable := []string{"mcp", "enable", mcpID, "--yes"}
-	return [][]string{remove, add, enable}
+	// Connect once after enabling so Golder persists this server's tool
+	// catalog; new sessions advertise those tools from the cached catalog
+	// without starting third-party code during discovery.
+	connect := []string{"mcp", "connect", mcpID}
+	return [][]string{remove, add, enable, connect}
 }
 
-// ConnectGolder registers this binary as a Golder MCP source and enables it.
+// ConnectGolder registers this binary as a Golder MCP source, enables it, and
+// discovers its tool catalog for new sessions.
 func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool) error {
 	exe, err := os.Executable()
 	if err != nil {

@@ -13,8 +13,8 @@ import (
 // extension a throwaway HOME, so every session would have to sign in again.
 func TestConnectStepsRequestsPersistentHome(t *testing.T) {
 	steps := connectSteps("/opt/bin/golder-netease", "", true)
-	if len(steps) != 3 {
-		t.Fatalf("steps = %d, want remove/add/enable", len(steps))
+	if len(steps) != 4 {
+		t.Fatalf("steps = %d, want remove/add/enable/connect", len(steps))
 	}
 	add := strings.Join(steps[1], " ")
 	if !strings.Contains(add, "--state-dir") {
@@ -25,7 +25,8 @@ func TestConnectStepsRequestsPersistentHome(t *testing.T) {
 	if strings.Index(add, "--state-dir") > strings.Index(add, "-- /opt/bin/golder-netease") {
 		t.Fatalf("--state-dir landed after the terminator: %s", add)
 	}
-	if !slices.Contains(steps[1], "mcp") || !slices.Contains(steps[2], "enable") {
+	if !slices.Contains(steps[1], "mcp") || !slices.Contains(steps[2], "enable") ||
+		!slices.Contains(steps[3], "connect") || !slices.Contains(steps[3], "netease") {
 		t.Fatalf("unexpected steps: %v", steps)
 	}
 }

@@ -48,10 +48,15 @@ func connectSteps(exe, stateDir string, persistent bool) [][]string {
 	add = append(add, "--yes", "--", exe)
 	add = append(add, args...)
 	enable := []string{"mcp", "enable", "netease", "--yes"}
-	return [][]string{remove, add, enable}
+	// Connect once after enabling so Golder persists this server's tool
+	// catalog; new sessions advertise those tools from the cached catalog
+	// without starting third-party code during discovery.
+	connect := []string{"mcp", "connect", "netease"}
+	return [][]string{remove, add, enable, connect}
 }
 
-// ConnectGolder registers this binary as a Golder MCP source and enables it.
+// ConnectGolder registers this binary as a Golder MCP source, enables it, and
+// discovers its tool catalog for new sessions.
 //
 // Golder already offers `mcp add` and `mcp enable`, but they require the
 // absolute path of a binary the person may have just installed and a second

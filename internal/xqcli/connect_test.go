@@ -15,8 +15,8 @@ import (
 func TestConnectStepsRequestsPersistentHome(t *testing.T) {
 	dir := "/home/u/.local/state/golder-xueqiu"
 	steps := connectSteps("/opt/bin/golder-xueqiu", dir, true)
-	if len(steps) != 3 {
-		t.Fatalf("steps = %d, want remove/add/enable", len(steps))
+	if len(steps) != 4 {
+		t.Fatalf("steps = %d, want remove/add/enable/connect", len(steps))
 	}
 	add := strings.Join(steps[1], " ")
 	if !strings.Contains(add, "--state-dir") {
@@ -29,8 +29,11 @@ func TestConnectStepsRequestsPersistentHome(t *testing.T) {
 	if strings.Contains(add, "--state ") {
 		t.Fatalf("persistent registration forwarded the user's state into the sandbox: %s", add)
 	}
-	if steps[1][2] != "xueqiu" || steps[2][2] != "xueqiu" {
+	if steps[1][2] != "xueqiu" || steps[2][2] != "xueqiu" || steps[3][2] != "xueqiu" {
 		t.Fatalf("registration does not name xueqiu: %v", steps)
+	}
+	if got := strings.Join(steps[3], " "); got != "mcp connect xueqiu" {
+		t.Fatalf("catalog probe step = %q, want mcp connect xueqiu", got)
 	}
 }
 
