@@ -56,7 +56,6 @@ type TUI struct {
 	notify          func(title, body string)
 	cursorPos       *tuiCursorPosition
 	chatsRefreshing bool
-	autoRefreshing  bool
 	err             error
 	errTicks        int
 	msg             string
@@ -85,12 +84,6 @@ type tuiMessagesMsg struct {
 	revealOlder bool
 	requestChat *Chat
 	olderEpoch  int
-}
-
-type tuiMessagesAutoMsg struct {
-	res         MessagesResult
-	er          error
-	requestChat *Chat
 }
 
 type tuiSentMsg struct {
@@ -191,16 +184,6 @@ func (m *TUI) loadMessages(chat Chat) tea.Cmd {
 		var res MessagesResult
 		err := CallOnce(m.ctx, m.state, "messages_latest", params, &res)
 		return tuiMessagesMsg{res: res, er: err, requestChat: &requestChat}
-	}
-}
-
-func (m *TUI) loadMessagesQuiet(chat Chat) tea.Cmd {
-	requestChat := chat
-	return func() tea.Msg {
-		params := chatTargetParams(chat)
-		var res MessagesResult
-		err := CallOnce(m.ctx, m.state, "messages_latest", params, &res)
-		return tuiMessagesAutoMsg{res: res, er: err, requestChat: &requestChat}
 	}
 }
 
@@ -349,20 +332,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.notifyChatChanges(msg.res.Chats)
-		hadActive := m.activeID != "" || m.activeName != ""
-		var before Chat
-		if hadActive {
-			before, _ = m.activeChat()
-		}
 		m.applyChats(msg.res.Chats)
-		if hadActive && !m.loading && !m.autoRefreshing {
-			if after, ok := m.activeChat(); ok && sameChat(before, after) && activeChatChangedForRefresh(before, after) {
-				m.autoRefreshing = true
-				m.olderEpoch++
-				m.olderLoading = false
-				return m, m.loadMessagesQuiet(after)
-			}
-		}
 		return m, nil
 	case tuiMessagesMsg:
 		if msg.older {
@@ -459,35 +429,6 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.olderLoading = true
 			return m, m.loadOlderMessages(chat, true)
 		}
-		return m, nil
-	case tuiMessagesAutoMsg:
-		m.autoRefreshing = false
-		if msg.er != nil {
-			return m, nil
-		}
-		if msg.requestChat != nil && !m.activeChatMatches(*msg.requestChat) {
-			return m, nil
-		}
-		if !messagesHaveNewMessage(m.messages, msg.res.Messages) {
-			return m, nil
-		}
-		m.active = msg.res.ChatIndex
-		m.activeID = msg.res.ChatID
-		m.activeName = msg.res.Chat
-		m.syncActive()
-		m.messages = msg.res.Messages
-		m.msgScroll = 0
-		m.hasOlder = msg.res.HasOlder
-		m.olderLoading = false
-		m.imageLoading = false
-		refs := m.imageRefs()
-		if len(refs) > 0 {
-			m.imageCursor = len(refs) - 1
-		} else {
-			m.imageCursor = -1
-		}
-		m.refreshMessageStatus(msg.res.Chat)
-		m.msg = "收到新消息 · " + m.msg
 		return m, nil
 	case tuiImageMsg:
 		m.imageLoading = false
@@ -639,7 +580,7 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.refreshMessagesUp()
 	case "d", "r":
 		return m.refreshMessagesDown()
-	case "end", "e":
+	case "e":
 		return m.jumpToLatest()
 	case "l":
 		m.loading = true
@@ -755,55 +696,18 @@ func (m *TUI) refreshMessagesUp() (tea.Model, tea.Cmd) {
 }
 
 func (m *TUI) jumpToLatest() (tea.Model, tea.Cmd) {
-	if len(m.messages) == 0 {
-		m.msg = "当前会话没有消息"
+	chat, ok := m.activeChat()
+	if !ok {
+		m.msg = "当前没有可跳转的会话"
 		return m, nil
 	}
+	m.autoTried = true
+	m.loading = true
+	m.hasOlder = false
+	m.olderLoading = false
 	m.msgScroll = 0
-	m.msg = "已到最新消息"
-	return m, nil
-}
-
-func activeChatChangedForRefresh(before, after Chat) bool {
-	return before.Preview != after.Preview ||
-		before.Time != after.Time ||
-		after.Unread > before.Unread ||
-		before.MentionMe != after.MentionMe ||
-		before.MentionAll != after.MentionAll
-}
-
-func lastMessageSignature(messages []Message) string {
-	if len(messages) == 0 {
-		return ""
-	}
-	msg := messages[len(messages)-1]
-	var b strings.Builder
-	b.WriteString(msg.Sender)
-	b.WriteByte(0)
-	b.WriteString(msg.Time)
-	b.WriteByte(0)
-	b.WriteString(msg.Text)
-	b.WriteByte(0)
-	if msg.Self {
-		b.WriteByte('1')
-	} else {
-		b.WriteByte('0')
-	}
-	for _, img := range msg.Images {
-		b.WriteByte(0)
-		b.WriteString(img)
-	}
-	return b.String()
-}
-
-func messagesHaveNewMessage(old, fresh []Message) bool {
-	if len(fresh) == 0 {
-		return false
-	}
-	if len(old) == 0 {
-		return true
-	}
-	return lastMessageSignature(old) != lastMessageSignature(fresh)
+	m.msg = "正在跳转到最新消息…"
+	return m, m.loadMessages(chat)
 }
 
 func (m *TUI) clamp() {
@@ -1150,7 +1054,7 @@ func (m *TUI) View() string {
 	if len(m.chats) > 0 {
 		headStyled += styleDim.Render(fmt.Sprintf(" · %d 个会话", len(m.chats)))
 	}
-	hint := "j/k 选择 · / 搜索 · Enter 打开 · i 输入 · u↑ d↓ End最新 · l 登录 · q 退出"
+	hint := "j/k 选择 · / 搜索 · Enter 打开 · i 输入 · u↑ d↓ e最新 · l 登录 · q 退出"
 	if lipgloss.Width(headStyled)+2+lipgloss.Width(hint) <= m.width {
 		pad := m.width - lipgloss.Width(headStyled) - lipgloss.Width(hint)
 		b.WriteString(headStyled + strings.Repeat(" ", maxInt(pad, 2)) + styleDim.Render(hint) + "\n")

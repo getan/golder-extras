@@ -138,30 +138,59 @@ func TestMessageLinesCacheInvalidatesOnMessageChanges(t *testing.T) {
 func TestTUIHeaderMentionsDirectionalRefreshKeys(t *testing.T) {
 	m := newTUI(context.Background(), State{})
 	m.width, m.height = 140, 10
-	if view := m.View(); !strings.Contains(view, "u↑ d↓ End最新") {
+	if view := m.View(); !strings.Contains(view, "u↑ d↓ e最新") {
 		t.Fatalf("header missing directional refresh hint:\n%s", view)
 	}
 }
 
-func TestTUIEndKeyJumpsToLatestPage(t *testing.T) {
+func TestTUIEKeyFetchesLatestMessagesAndJumpsToBottom(t *testing.T) {
 	m := newTUI(context.Background(), State{})
 	m.width, m.height = 100, 12
-	m.messages = []Message{{Sender: "s", Text: "one"}, {Sender: "s", Text: "two"}}
+	chat := Chat{Index: 0, ID: "c1", Name: "产品群"}
+	m.chats = []Chat{chat}
+	m.active = 0
+	m.activeID, m.activeName = "c1", "产品群"
+	for i := 0; i < 8; i++ {
+		m.messages = append(m.messages, Message{Sender: "s", Text: "old"})
+	}
+	m.hasOlder = true
+	m.olderLoading = true
 	m.msgScroll = 5
 
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnd})
-	if cmd != nil || m.msgScroll != 0 {
-		t.Fatalf("End key: cmd=%v msgScroll=%d, want nil and 0", cmd != nil, m.msgScroll)
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if cmd == nil || !m.loading || m.hasOlder || m.olderLoading || m.msgScroll != 0 {
+		t.Fatalf("e key state: cmd=%v loading=%v hasOlder=%v olderLoading=%v msgScroll=%d",
+			cmd != nil, m.loading, m.hasOlder, m.olderLoading, m.msgScroll)
+	}
+	if !strings.Contains(m.msg, "最新") {
+		t.Fatalf("e key status = %q, want latest message notice", m.msg)
 	}
 
-	m.msgScroll = 3
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
-	if cmd != nil || m.msgScroll != 0 {
-		t.Fatalf("e key: cmd=%v msgScroll=%d, want nil and 0", cmd != nil, m.msgScroll)
+	// e must reload the latest page from the daemon, not just scroll cached messages.
+	_, cmd = m.Update(tuiMessagesMsg{res: MessagesResult{
+		Chat:      "产品群",
+		ChatID:    "c1",
+		ChatIndex: 0,
+		Messages:  []Message{{Sender: "s", Text: "fresh-latest"}},
+	}})
+	if cmd != nil {
+		t.Fatalf("latest result without hasOlder should not chain commands: %v", cmd)
+	}
+	if m.loading || m.msgScroll != 0 || len(m.messages) != 1 || m.messages[0].Text != "fresh-latest" {
+		t.Fatalf("latest result: loading=%v msgScroll=%d messages=%+v", m.loading, m.msgScroll, m.messages)
+	}
+	if !strings.Contains(m.View(), "fresh-latest") {
+		t.Fatal("view should show the freshly fetched latest message")
+	}
+
+	m.msgScroll = 4
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	if cmd != nil || m.msgScroll != 4 {
+		t.Fatalf("End key should be unbound: cmd=%v msgScroll=%d", cmd != nil, m.msgScroll)
 	}
 }
 
-func TestTUIChatsRefreshAutoLoadsNewMessagesAtBottom(t *testing.T) {
+func TestTUIChatsRefreshDoesNotAutoScrollOrFetchMessages(t *testing.T) {
 	m := newTUI(context.Background(), State{})
 	m.width, m.height = 100, 14
 	oldChat := Chat{Index: 0, ID: "c1", Name: "产品群", Preview: "旧消息", Time: "10:00"}
@@ -174,78 +203,17 @@ func TestTUIChatsRefreshAutoLoadsNewMessagesAtBottom(t *testing.T) {
 		{Sender: "s", Text: "line-2"},
 		{Sender: "s", Text: "line-3"},
 	}
-	m.hasOlder = true
 	m.msgScroll = 5
 
 	updatedChat := Chat{Index: 0, ID: "c1", Name: "产品群", Preview: "新消息", Time: "10:01", Unread: 1}
 	_, cmd := m.Update(tuiChatsRefreshMsg{res: ChatListResult{Chats: []Chat{updatedChat}}})
-	if cmd == nil || !m.autoRefreshing {
-		t.Fatalf("chat refresh change: cmd=%v autoRefreshing=%v, want quiet latest request", cmd != nil, m.autoRefreshing)
-	}
-
-	fresh := append([]Message(nil), m.messages...)
-	fresh = append(fresh, Message{Sender: "s", Text: "newest"})
-	_, cmd = m.Update(tuiMessagesAutoMsg{
-		res: MessagesResult{
-			Chat:      "产品群",
-			ChatID:    "c1",
-			ChatIndex: 0,
-			Messages:  fresh,
-			HasOlder:  true,
-		},
-		requestChat: &updatedChat,
-	})
 	if cmd != nil {
-		t.Fatal("quiet auto result should not chain commands")
+		t.Fatal("chat refresh must not auto fetch messages")
 	}
-	if m.autoRefreshing {
-		t.Fatal("autoRefreshing was not cleared")
+	if m.msgScroll != 5 {
+		t.Fatalf("chat refresh changed message scroll to %d", m.msgScroll)
 	}
-	if len(m.messages) != len(fresh) || m.messages[len(m.messages)-1].Text != "newest" {
-		t.Fatalf("messages after auto refresh = %+v", m.messages)
-	}
-	if m.msgScroll != 0 {
-		t.Fatalf("new messages should auto scroll to bottom, msgScroll=%d", m.msgScroll)
-	}
-	if !strings.Contains(m.View(), "newest") {
-		t.Fatal("view should show the new message at the bottom")
-	}
-}
-
-func TestTUIQuietMessageRefreshIgnoresUnchangedMessages(t *testing.T) {
-	m := newTUI(context.Background(), State{})
-	m.width, m.height = 100, 14
-	chat := Chat{Index: 0, ID: "c1", Name: "产品群"}
-	m.chats = []Chat{chat}
-	m.active = 0
-	m.activeID, m.activeName = "c1", "产品群"
-	m.messages = []Message{{Sender: "s", Text: "line-0"}, {Sender: "s", Text: "line-1"}}
-	m.msgScroll = 4
-	m.autoRefreshing = true
-
-	fresh := append([]Message(nil), m.messages...)
-	_, cmd := m.Update(tuiMessagesAutoMsg{
-		res:         MessagesResult{Chat: "产品群", ChatID: "c1", ChatIndex: 0, Messages: fresh},
-		requestChat: &chat,
-	})
-	if cmd != nil || m.autoRefreshing {
-		t.Fatalf("unchanged quiet result: cmd=%v autoRefreshing=%v", cmd != nil, m.autoRefreshing)
-	}
-	if m.msgScroll != 4 {
-		t.Fatalf("unchanged quiet result changed scroll to %d", m.msgScroll)
-	}
-}
-
-func TestTUIChatsRefreshUnchangedDoesNotAutoFetch(t *testing.T) {
-	m := newTUI(context.Background(), State{})
-	m.width, m.height = 100, 12
-	chat := Chat{Index: 0, ID: "c1", Name: "产品群", Preview: "same", Time: "10:00"}
-	m.chats = []Chat{chat}
-	m.active = 0
-	m.activeID, m.activeName = "c1", "产品群"
-
-	_, cmd := m.Update(tuiChatsRefreshMsg{res: ChatListResult{Chats: []Chat{chat}}})
-	if cmd != nil || m.autoRefreshing {
-		t.Fatalf("unchanged chat refresh: cmd=%v autoRefreshing=%v, want no auto fetch", cmd != nil, m.autoRefreshing)
+	if len(m.messages) != 4 || m.messages[3].Text != "line-3" {
+		t.Fatalf("chat refresh mutated messages: %+v", m.messages)
 	}
 }
