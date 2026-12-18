@@ -40,7 +40,7 @@ func TestParseChatsEmptyAndInvalid(t *testing.T) {
 func TestParseMessages(t *testing.T) {
 	raw := `[{"sender":"张三","time":"10:01","text":"早"},
 		{"sender":"","time":"","text":"   "},
-		{"sender":"我","time":"10:02","text":"早\n今天开会吗"}]`
+		{"sender":"我","time":"10:02","text":"早\n今天开会吗","self":true}]`
 	messages, err := ParseMessages(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +53,9 @@ func TestParseMessages(t *testing.T) {
 	}
 	if messages[1].Index != 1 || messages[1].Sender != "我" || messages[1].Text != "早\n今天开会吗" {
 		t.Fatalf("message[1] = %+v", messages[1])
+	}
+	if messages[0].Self || !messages[1].Self {
+		t.Fatalf("message self flags = %+v", messages)
 	}
 }
 
@@ -72,7 +75,10 @@ func TestChatPointJSIndex(t *testing.T) {
 	if !strings.Contains(expr, "__fsChatEls()[7]") {
 		t.Fatalf("chatPointJS(7) did not index __fsChatEls()[7]: %s", expr)
 	}
-	for _, want := range []string{"feed-shortcut-item", "getBoundingClientRect", "scrollIntoView"} {
+	for _, want := range []string{
+		"feed-shortcut-item", "getBoundingClientRect", "scrollIntoView",
+		"behavior: 'instant'", "elementFromPoint",
+	} {
 		if !strings.Contains(expr, want) {
 			t.Errorf("chatPointJS missing %q", want)
 		}
@@ -83,8 +89,17 @@ func TestMessengerJSSelectors(t *testing.T) {
 	if !strings.Contains(chatsJS, "unread") || !strings.Contains(chatsJS, "JSON.stringify") {
 		t.Error("chatsJS must extract unread counts and return JSON")
 	}
-	if !strings.Contains(messagesJS, "sender") || !strings.Contains(messagesJS, "JSON.stringify") {
-		t.Error("messagesJS must extract sender and return JSON")
+	for _, want := range []string{
+		"sender", ".js-message-item", ".message-info-name", ".message-timestamp",
+		".message-content", "message-self", "message-is-p2p", "chatWindow_chatName",
+		"JSON.stringify",
+	} {
+		if !strings.Contains(messagesJS, want) {
+			t.Errorf("messagesJS missing %q", want)
+		}
+	}
+	if strings.Contains(messagesJS, "__fsQuery(el, '*')") {
+		t.Error("messagesJS must not walk every descendant node")
 	}
 	if !strings.Contains(focusEditorJS, `contenteditable="true"`) {
 		t.Error("focusEditorJS must target a contenteditable editor")

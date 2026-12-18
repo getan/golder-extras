@@ -496,7 +496,7 @@ func usage(out io.Writer) {
 
   golder-feishu up          start the daemon, then open the TUI
   golder-feishu ui          attach to a running daemon
-  golder-feishu login [-url <tenant-url>]  open Chrome to log in to Feishu web
+  golder-feishu login [-url <tenant-url>]  open a browser pane (or Chrome) to log in to Feishu web
   golder-feishu chats       list the visible conversations
   golder-feishu messages [-chat N]  print one conversation's messages
   golder-feishu send [-chat N] <text>  send a message (confirmed in this CLI)
@@ -510,10 +510,12 @@ func usage(out io.Writer) {
   golder-feishu print-config  print a [mcp.servers.feishu] table
   golder-feishu mcp         run the stdio MCP server
 
-The daemon owns a dedicated headed Chrome profile under the state directory.
+The daemon normally runs headless Chrome with a dedicated profile under the
+state directory. 'golder-feishu login' opens a workspace browser pane for
+signing in (falling back to a visible Chrome window when no pane is available).
 The tenant messenger URL is never hard-coded: pass it once with
 'golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/' (saved
 0600 in the state directory) or set GOLDER_FEISHU_URL.
 GOLDER_FEISHU_CHROME overrides the browser binary. TUI: j/k conversations,
-enter open, i compose, r refresh, l login, q exits.`)
+enter open, i input (always-visible composer), r refresh, l login, q exits.`)
 }

@@ -5,6 +5,11 @@ can also be driven by Golder over MCP. It drives the real web page in a
 dedicated Chrome profile over CDP, so no bot, app registration or private API
 is involved.
 
+Normal daemon work runs Chrome headless in the background. `golder-feishu
+login` opens a visible browser pane inside the current tuios workspace for the
+QR/password step and imports the resulting cookies into the daemon profile; it
+falls back to a visible Chrome window when no workspace pane is available.
+
 ## First run
 
 ```sh
@@ -20,7 +25,7 @@ The tenant messenger URL is never hard-coded: pass it once with `-url` (saved
 
 - `j` / `k` move through the visible conversation list
 - `enter` open the selected conversation and load its visible messages
-- `i` compose a message (Enter sends, Esc cancels)
+- `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
 - `r` refresh chats and messages
 - `l` reopen the Feishu login page
 - `q` exit and stop the daemon and its browser

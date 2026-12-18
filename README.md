@@ -254,16 +254,21 @@ with `confirm_id`. `GOLDER_XHS_CHROME` overrides the browser binary.
 **Feishu**
 
 ```sh
-golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/  # opens Chrome; finish login
+golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/  # opens a workspace pane; finish login
 golder-feishu up
 ```
 
-The daemon owns a dedicated browser profile (`chrome-profile/` under the state
-directory) and drives the real Feishu web messenger over CDP. It reads the
-visible conversation list and messages from the page DOM and sends messages by
-typing into the composer and pressing Enter, so the web client's own session and
-protocol do the work. `j`/`k` move conversations, `enter` opens one, `i`
-composes a message, `r` refreshes, `l` reopens the login page, `q` exits.
+The daemon runs headless Chrome in the background with a dedicated browser
+profile (`chrome-profile/` under the state directory) and drives the real
+Feishu web messenger over CDP. `login` opens a visible browser pane in the
+current tuios workspace for the QR/password step (falling back to a headed
+Chrome window when no pane is available), then imports the session cookies
+into the daemon profile. It reads the visible conversation list and messages
+from the page DOM and sends messages by typing into the composer and pressing
+Enter, so the web client's own session and protocol do the work. `j`/`k` move
+conversations, `enter` opens one, `i` focuses the always-visible message input
+box (Enter sends, Esc cancels), `r` refreshes, `l` reopens the login page, `q`
+exits.
 The tenant messenger URL is required and never hard-coded: pass it once with
 `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` (saved
 0600 in the state directory) or set `GOLDER_FEISHU_URL`. `GOLDER_FEISHU_CHROME`

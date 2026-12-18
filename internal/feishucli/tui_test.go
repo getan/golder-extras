@@ -77,6 +77,57 @@ func TestTUIViewComposerAndNarrow(t *testing.T) {
 	}
 }
 
+func TestTUIViewAlwaysShowsComposer(t *testing.T) {
+	m := newTUI(context.Background(), State{})
+	m.width, m.height = 100, 20
+	m.status = Status{LoggedIn: true}
+	m.chats = []Chat{{Name: "产品群"}}
+	m.messages = []Message{
+		{Sender: "张三", Time: "10:00", Text: "你好"},
+		{Sender: "我", Time: "10:01", Text: "收到", Self: true},
+	}
+	checkFrame := func(name, frame string) {
+		t.Helper()
+		lines := strings.Split(frame, "\n")
+		if len(lines) != m.height {
+			t.Fatalf("%s view has %d lines, want %d", name, len(lines), m.height)
+		}
+		for i, line := range lines {
+			if w := lipgloss.Width(line); w > m.width {
+				t.Errorf("%s line %d width = %d, want <= %d: %q", name, i, w, m.width, line)
+			}
+		}
+	}
+
+	view := m.View()
+	for _, want := range []string{
+		"输入消息", "按 i 输入飞书消息", "╭", "╰", "张三", "我", "收到",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("idle view missing %q:\n%s", want, view)
+		}
+	}
+	checkFrame("idle", view)
+
+	m.composing = true
+	m.input.SetValue("测试消息")
+	view = m.View()
+	for _, want := range []string{"测试消息", "输入消息", "Enter 发送", "Esc 取消"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("composing view missing %q:\n%s", want, view)
+		}
+	}
+	checkFrame("composing", view)
+
+	m.chats = nil
+	m.loading = true
+	view = m.View()
+	if !strings.Contains(view, "正在加载会话") {
+		t.Errorf("loading view should label the loading conversation list:\n%s", view)
+	}
+	checkFrame("loading", view)
+}
+
 func TestPaneWidths(t *testing.T) {
 	for _, total := range []int{20, 40, 60, 80, 100, 160} {
 		left, right := paneWidths(total)

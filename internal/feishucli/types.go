@@ -18,6 +18,7 @@ type Message struct {
 	Sender string `json:"sender,omitempty"`
 	Time   string `json:"time,omitempty"`
 	Text   string `json:"text"`
+	Self   bool   `json:"self,omitempty"`
 }
 
 // ChatListResult is the current sidebar snapshot.

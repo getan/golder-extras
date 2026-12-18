@@ -21,7 +21,7 @@ const (
 	// list or message list before returning an empty result.
 	domWaitTimeout = 8 * time.Second
 	// domPollInterval is the delay between DOM readiness polls.
-	domPollInterval = 300 * time.Millisecond
+	domPollInterval = 200 * time.Millisecond
 )
 
 const feishuHelpersJS = `
@@ -163,37 +163,64 @@ const chatsJS = `(() => {
 })()`
 
 const messagesJS = `(() => {
-  ` + feishuHelpersJS + `
+  const pick = (root, sels) => {
+    for (const s of sels) {
+      const el = root.querySelector(s);
+      if (el) return el;
+    }
+    return null;
+  };
+  const textOf = el => el ? (el.innerText || el.textContent || '').replace(/\u00a0/g, ' ').trim() : '';
+  const visible = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
   const timeRe = /^(?:昨天|前天|(?:星期|周)[一二三四五六日天])?\s*\d{1,2}:\d{2}(?::\d{2})?$|^\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}$/;
-  const items = __fsMessageEls().map(el => {
-    const badge = __fsIn(el, ['sup[class*="badge"]', '[class*="badge"]', '[class*="unread"]', '[data-testid*="unread"]']);
-    const senderEl = __fsIn(el, ['.message-info-name', '[class*="message-info-name"]']);
-    const timeEl = __fsIn(el, ['.message-timestamp', '[class*="message-timestamp"]']);
-    const contentEl = __fsIn(el, ['.message-content', '[class*="message-content-container"]', '[class*="richTextContainer"]']);
-    const lines = [];
-    for (const node of __fsQuery(el, '*')) {
-      if (node.children.length !== 0) continue;
-      if (badge && badge.contains(node)) continue;
-      if (!__fsVisible(node)) continue;
-      const t = (node.innerText || node.textContent || '').replace(/\u00a0/g, ' ').trim();
-      if (!t) continue;
-      for (const l of t.split('\n').map(s => s.trim()).filter(Boolean)) lines.push(l);
+  let els = [...document.querySelectorAll('.js-message-item')];
+  if (els.length) {
+    els = els.filter(visible);
+  } else {
+    els = [...document.querySelectorAll('[class*="message-item"], [class*="messageItem"], [data-message-id], [data-msg-id]')].filter(visible);
+  }
+  const titleEl = document.querySelector('.chatWindow_chatName') || document.querySelector('.chat-tab-name');
+  const chatTitle = titleEl ? textOf(titleEl).replace(/\s+/g, ' ') : '';
+  const items = [];
+  let lastOtherSender = '';
+  for (const el of els) {
+    const self = el.classList.contains('message-self');
+    const p2p = el.classList.contains('message-is-p2p');
+    const senderEl = pick(el, ['.message-info-name']);
+    const namedSender = senderEl ? textOf(senderEl).replace(/\s+/g, ' ') : '';
+    let sender = namedSender;
+    if (!sender) {
+      if (self) {
+        sender = '我';
+      } else if (p2p) {
+        sender = chatTitle || '对方';
+      } else if (lastOtherSender) {
+        sender = lastOtherSender;
+      } else {
+        sender = '群成员';
+      }
     }
-    let sender = senderEl ? __fsText(senderEl) : '';
-    let time = timeEl ? __fsText(timeEl) : '';
-    let body = contentEl ? __fsText(contentEl) : '';
-    let ti = -1;
-    for (let i = 0; i < lines.length; i++) {
-      if (timeRe.test(lines[i])) { ti = i; if (!time) time = lines[i]; break; }
+    if (self) {
+      lastOtherSender = '';
+    } else if (namedSender) {
+      lastOtherSender = namedSender;
     }
+    const timeEl = pick(el, ['.message-timestamp']);
+    const time = timeEl && visible(timeEl) ? textOf(timeEl).replace(/\s+/g, ' ') : '';
+    const contentEl = pick(el, [
+      '.message-content',
+      '[class*="message-content-container"]',
+      '.richTextContainer',
+      '[class*="richTextContainer"]'
+    ]);
+    let body = contentEl ? textOf(contentEl) : '';
     if (!body) {
-      if (!sender) sender = lines[0] || '';
-      body = ti >= 0 ? lines.slice(ti + 1).join(' ') : lines.slice(1).join(' ');
-      if (!body) body = lines.join(' ');
+      const lines = textOf(el).split('\n').map(s => s.trim()).filter(Boolean);
+      body = lines.filter(l => l !== sender && l !== time && l !== chatTitle && !timeRe.test(l)).join(' ');
     }
-    if (!sender) sender = lines[0] || '';
-    return {sender, time, text: body};
-  }).filter(m => m.text);
+    if (!body) continue;
+    items.push({sender, time, text: body, self});
+  }
   return JSON.stringify(items);
 })()`
 
@@ -202,10 +229,15 @@ func chatPointJS(index int) string {
   %s
   const el = __fsChatEls()[%d];
   if (!el) return 'null';
-  el.scrollIntoView({block: 'center'});
+  el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
   const r = el.getBoundingClientRect();
   if (!r.width || !r.height) return 'null';
-  return JSON.stringify({x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 24))});
+  const x = Math.round(r.left + r.width / 2);
+  const y = Math.round(r.top + Math.min(r.height / 2, 24));
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return 'null';
+  const hit = document.elementFromPoint(x, y);
+  if (!hit || (hit !== el && !el.contains(hit))) return 'null';
+  return JSON.stringify({x, y});
 })()`, feishuHelpersJS, index)
 }
 
@@ -327,6 +359,7 @@ func ParseMessages(raw string) ([]Message, error) {
 		Sender string `json:"sender"`
 		Time   string `json:"time"`
 		Text   string `json:"text"`
+		Self   bool   `json:"self"`
 	}
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
 		return nil, fmt.Errorf("decode messages: %w", err)
@@ -345,6 +378,7 @@ func ParseMessages(raw string) ([]Message, error) {
 			Sender: strings.TrimSpace(it.Sender),
 			Time:   strings.TrimSpace(it.Time),
 			Text:   text,
+			Self:   it.Self,
 		})
 	}
 	return out, nil
@@ -455,23 +489,34 @@ func (b *Browser) clickChat(ctx context.Context, chatIndex int) error {
 	if err := b.ensurePage(ctx); err != nil {
 		return err
 	}
-	raw, err := b.eval(ctx, chatPointJS(chatIndex))
-	if err != nil {
-		return err
-	}
-	var point string
-	if err := json.Unmarshal(raw, &point); err != nil {
-		return fmt.Errorf("locate chat %d: %w", chatIndex, err)
-	}
-	if point == "" || point == "null" {
-		return fmt.Errorf("chat index %d is not in the visible conversation list", chatIndex)
-	}
 	var pt struct {
 		X int `json:"x"`
 		Y int `json:"y"`
 	}
-	if err := json.Unmarshal([]byte(point), &pt); err != nil {
-		return fmt.Errorf("decode chat %d position: %w", chatIndex, err)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw, err := b.eval(ctx, chatPointJS(chatIndex))
+		if err != nil {
+			return err
+		}
+		var point string
+		if err := json.Unmarshal(raw, &point); err != nil {
+			return fmt.Errorf("locate chat %d: %w", chatIndex, err)
+		}
+		if point != "" && point != "null" {
+			if err := json.Unmarshal([]byte(point), &pt); err != nil {
+				return fmt.Errorf("decode chat %d position: %w", chatIndex, err)
+			}
+			break
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("chat index %d is not in the visible conversation list", chatIndex)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	steps := []map[string]any{
 		{"type": "mouseMoved", "x": pt.X, "y": pt.Y},

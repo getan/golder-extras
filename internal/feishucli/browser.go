@@ -72,14 +72,21 @@ func requireMessengerURL(state State) (string, error) {
 	return "", fmt.Errorf("no messenger URL configured: run `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` or set GOLDER_FEISHU_URL")
 }
 
-// Browser owns one headed Chrome process and one page target. It drives the
-// real Feishu web messenger over CDP so the SPA's own session and protocol do
-// the work; no private API is reimplemented here.
+// Browser owns one Chrome process and one page target. Normal daemon use runs
+// Chrome headless in the background; the explicit interactive-login fallback
+// can start a headed window. It drives the real Feishu web messenger over CDP
+// so the SPA's own session and protocol do the work; no private API is
+// reimplemented here.
 type Browser struct {
 	state   State
 	profile string
 	chrome  string
 	logf    func(string, ...any)
+
+	headless          bool
+	userAgentOverride string
+	uaMetadata        *userAgentMetadata
+	uaMetaTried       bool
 
 	cmd   *exec.Cmd
 	owned bool
@@ -89,9 +96,20 @@ type Browser struct {
 	sessionID string
 }
 
-// NewBrowser reuses a Chrome left on the profile port, or starts a new headed
-// Chrome with its own persistent profile.
+// NewBrowser reuses a Chrome left on the profile port, or starts a new headless
+// Chrome with its own persistent profile. The daemon uses headless Chrome for
+// background work; interactive login fallback uses NewBrowserHeaded.
 func NewBrowser(ctx context.Context, state State, logf func(string, ...any)) (*Browser, error) {
+	return newBrowser(ctx, state, logf, true)
+}
+
+// NewBrowserHeaded starts or reuses a visible Chrome window for explicit
+// interactive login when a workspace browser pane is not available.
+func NewBrowserHeaded(ctx context.Context, state State, logf func(string, ...any)) (*Browser, error) {
+	return newBrowser(ctx, state, logf, false)
+}
+
+func newBrowser(ctx context.Context, state State, logf func(string, ...any), headless bool) (*Browser, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -103,16 +121,25 @@ func NewBrowser(ctx context.Context, state State, logf func(string, ...any)) (*B
 	if err := os.MkdirAll(profile, 0o700); err != nil {
 		return nil, fmt.Errorf("create Chrome profile: %w", err)
 	}
-	b := &Browser{state: state, profile: profile, chrome: chrome, logf: logf}
+	b := &Browser{state: state, profile: profile, chrome: chrome, logf: logf, headless: headless}
 	if ok, _ := b.reuse(ctx); ok {
-		logf("browser: reused Chrome on %s", profile)
+		b.readIdentity(ctx)
+		logf("browser: reused %s Chrome on %s", browserModeLabel(b.headless), profile)
 		return b, nil
 	}
-	if err := b.launch(ctx); err != nil {
+	if err := b.launch(ctx, headless); err != nil {
 		return nil, err
 	}
-	logf("browser: started %s with %s", chrome, profile)
+	b.readIdentity(ctx)
+	logf("browser: started %s (%s) with %s", chrome, browserModeLabel(headless), profile)
 	return b, nil
+}
+
+func browserModeLabel(headless bool) string {
+	if headless {
+		return "headless"
+	}
+	return "headed"
 }
 
 func (b *Browser) Profile() string { return b.profile }
@@ -132,24 +159,42 @@ func (b *Browser) reuse(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (b *Browser) launch(ctx context.Context) error {
+// readIdentity caches the browser's native identity so headless Chrome presents
+// the same User-Agent as regular desktop Chrome. This mirrors kitty-browse's
+// narrow stealth behavior: replace only Chromium's HeadlessChrome/ token while
+// keeping the real version and platform.
+func (b *Browser) readIdentity(ctx context.Context) {
+	if b.ws == nil {
+		return
+	}
+	ictx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var ver struct {
+		UserAgent string `json:"userAgent"`
+	}
+	if err := b.ws.call(ictx, "", "Browser.getVersion", nil, &ver); err != nil || ver.UserAgent == "" {
+		return
+	}
+	if !b.owned {
+		b.headless = strings.Contains(ver.UserAgent, "HeadlessChrome/")
+	}
+	if ua := pureUserAgent(ver.UserAgent); ua != ver.UserAgent {
+		b.userAgentOverride = ua
+	}
+}
+
+func pureUserAgent(userAgent string) string {
+	return strings.ReplaceAll(userAgent, "HeadlessChrome/", "Chrome/")
+}
+
+func (b *Browser) launch(ctx context.Context, headless bool) error {
 	logFile, err := os.OpenFile(b.state.Log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open Chrome log: %w", err)
 	}
 	defer logFile.Close()
 
-	cmd := exec.Command(b.chrome,
-		"--remote-debugging-port=0",
-		"--user-data-dir="+b.profile,
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--hide-crash-restore-bubble",
-		"--disable-blink-features=AutomationControlled",
-		"--remote-allow-origins=*",
-		"--window-size=1280,900",
-		"about:blank",
-	)
+	cmd := exec.Command(b.chrome, chromeLaunchArgs(b.profile, headless)...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.Stdin = nil
 	clearDevToolsPort(b.profile)
@@ -158,6 +203,7 @@ func (b *Browser) launch(ctx context.Context) error {
 		return fmt.Errorf("start Chrome: %w", err)
 	}
 	b.cmd, b.owned = cmd, true
+	b.headless = headless
 
 	var port int
 	var path string
@@ -182,6 +228,23 @@ func (b *Browser) launch(ctx context.Context) error {
 	}
 	b.ws = ws
 	return nil
+}
+
+func chromeLaunchArgs(profile string, headless bool) []string {
+	args := []string{
+		"--remote-debugging-port=0",
+		"--user-data-dir=" + profile,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--hide-crash-restore-bubble",
+		"--disable-blink-features=AutomationControlled",
+		"--remote-allow-origins=*",
+		"--window-size=1280,900",
+	}
+	if headless {
+		args = append(args, "--headless=new")
+	}
+	return append(args, "about:blank")
 }
 
 func (b *Browser) killChrome() {
@@ -326,8 +389,9 @@ func (b *Browser) existingPageTarget(ctx context.Context) string {
 // activatePage brings the controlled tab and its window to the front. It is
 // reserved for explicit interactive login (QR code / password); routine chat
 // reading and sending runs in the background and must not wake the browser.
+// Headless browsers have no window to activate.
 func (b *Browser) activatePage(ctx context.Context) {
-	if b.ws == nil || b.sessionID == "" {
+	if b.headless || b.ws == nil || b.sessionID == "" {
 		return
 	}
 	_ = b.ws.call(ctx, "", "Target.activateTarget", map[string]any{"targetId": b.targetID}, nil)
@@ -368,7 +432,95 @@ func (b *Browser) ensurePage(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", method, err)
 		}
 	}
+	b.applyIdentity(ctx)
 	return nil
+}
+
+const readUserAgentMetadataJS = `(async () => {
+  const data = navigator.userAgentData;
+  if (!data || typeof data.getHighEntropyValues !== 'function') return null;
+  try {
+    const value = await data.getHighEntropyValues([
+      'architecture', 'bitness', 'formFactors', 'fullVersionList',
+      'model', 'platformVersion', 'wow64'
+    ]);
+    return {
+      brands: value.brands,
+      fullVersionList: value.fullVersionList,
+      platform: value.platform,
+      platformVersion: value.platformVersion,
+      architecture: value.architecture,
+      model: value.model,
+      mobile: value.mobile,
+      bitness: value.bitness,
+      wow64: value.wow64,
+      formFactors: value.formFactors
+    };
+  } catch (_) {
+    return null;
+  }
+})()`
+
+type userAgentBrand struct {
+	Brand   string `json:"brand"`
+	Version string `json:"version"`
+}
+
+type userAgentMetadata struct {
+	Brands          []userAgentBrand `json:"brands"`
+	FullVersionList []userAgentBrand `json:"fullVersionList,omitempty"`
+	Platform        string           `json:"platform"`
+	PlatformVersion string           `json:"platformVersion,omitempty"`
+	Architecture    string           `json:"architecture,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	Mobile          bool             `json:"mobile"`
+	Bitness         string           `json:"bitness,omitempty"`
+	Wow64           bool             `json:"wow64,omitempty"`
+	FormFactors     []string         `json:"formFactors,omitempty"`
+}
+
+// applyIdentity removes only Chromium's headless UA token from the attached
+// target. It is best-effort so absent Client Hints support never breaks page
+// automation.
+func (b *Browser) applyIdentity(ctx context.Context) {
+	if b.userAgentOverride == "" {
+		return
+	}
+	params := map[string]any{"userAgent": b.userAgentOverride}
+	if !b.uaMetaTried {
+		b.uaMetaTried = true
+		raw, err := b.eval(ctx, readUserAgentMetadataJS)
+		if err == nil && len(raw) > 0 && string(raw) != "null" {
+			var meta userAgentMetadata
+			if json.Unmarshal(raw, &meta) == nil && len(meta.Brands) > 0 && meta.Platform != "" {
+				meta.Brands = cleanUserAgentBrands(meta.Brands)
+				meta.FullVersionList = cleanUserAgentBrands(meta.FullVersionList)
+				b.uaMetadata = &meta
+			}
+		}
+	}
+	if b.uaMetadata != nil {
+		params["userAgentMetadata"] = b.uaMetadata
+	}
+	if err := b.ws.call(ctx, b.sessionID, "Emulation.setUserAgentOverride", params, nil); err != nil {
+		b.logf("browser: set user agent override: %v", err)
+	}
+}
+
+func cleanUserAgentBrands(in []userAgentBrand) []userAgentBrand {
+	out := make([]userAgentBrand, 0, len(in))
+	seen := make(map[userAgentBrand]bool, len(in))
+	for _, brand := range in {
+		if brand.Brand == "HeadlessChrome" {
+			brand.Brand = "Chromium"
+		}
+		if brand.Brand == "" || seen[brand] {
+			continue
+		}
+		seen[brand] = true
+		out = append(out, brand)
+	}
+	return out
 }
 
 func (b *Browser) navigate(ctx context.Context, target string) error {
@@ -378,9 +530,9 @@ func (b *Browser) navigate(ctx context.Context, target string) error {
 	if err := b.ws.call(ctx, b.sessionID, "Page.navigate", map[string]any{"url": target}, nil); err != nil {
 		return fmt.Errorf("navigate %s: %w", target, err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	for {
 		raw, err := b.eval(ctx, `document.readyState + '|' + location.href`)
 		if err == nil {
 			var out string
@@ -391,7 +543,14 @@ func (b *Browser) navigate(ctx context.Context, target string) error {
 				}
 			}
 		}
-		time.Sleep(250 * time.Millisecond)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	return fmt.Errorf("page did not finish loading: %s", target)
 }
@@ -535,14 +694,7 @@ func (b *Browser) LoggedIn(ctx context.Context) (bool, error) {
 	if err := b.ensurePage(ctx); err != nil {
 		return false, err
 	}
-	if isFeishuLoginPage(b.currentHref(ctx)) {
-		return false, nil
-	}
-	raw, err := b.eval(ctx, messengerReadyJS)
-	if err != nil {
-		return false, err
-	}
-	return strings.TrimSpace(string(raw)) == `"true"`, nil
+	return PaneLoggedIn(ctx, b.eval)
 }
 
 // paneLoginStateJS reads both the current URL and the messenger readiness

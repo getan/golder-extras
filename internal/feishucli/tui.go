@@ -11,7 +11,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const tuiErrorTicks = 4 // 3s ticks: keep an error visible for about 12 seconds
+const (
+	tuiErrorTicks  = 4 // 3s ticks: keep an error visible for about 12 seconds
+	composerHeight = 3
+)
 
 // TUI is the full-screen terminal client. Every action is one RPC to the daemon.
 type TUI struct {
@@ -159,8 +162,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		_, rightW := paneWidths(m.width)
-		m.input.Width = maxInt(rightW-6, 8)
+		m.input.Width = maxInt(m.width-30, 8)
 		return m, nil
 	case tuiStatusMsg:
 		m.status = msg.st
@@ -316,13 +318,14 @@ func (m *TUI) clamp() {
 }
 
 var (
-	styleTitle     = lipgloss.NewStyle().Bold(true)
-	styleActive    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	styleOpened    = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
-	stylePaneTitle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
-	styleSender    = lipgloss.NewStyle().Bold(true)
-	styleDim       = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-	styleErr       = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	styleTitle      = lipgloss.NewStyle().Bold(true)
+	styleActive     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	styleOpened     = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
+	stylePaneTitle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
+	styleSender     = lipgloss.NewStyle().Bold(true)
+	styleSelfSender = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42"))
+	styleDim        = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	styleErr        = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 )
 
 func (m *TUI) View() string {
@@ -345,7 +348,7 @@ func (m *TUI) View() string {
 	if len(m.chats) > 0 {
 		headStyled += styleDim.Render(fmt.Sprintf(" · %d 个会话", len(m.chats)))
 	}
-	hint := "j/k 选择 · Enter 打开 · i 发送 · r 刷新 · l 登录 · q 退出"
+	hint := "j/k 选择 · Enter 打开 · i 输入 · r 刷新 · l 登录 · q 退出"
 	if lipgloss.Width(headStyled)+2+lipgloss.Width(hint) <= m.width {
 		pad := m.width - lipgloss.Width(headStyled) - lipgloss.Width(hint)
 		b.WriteString(headStyled + strings.Repeat(" ", maxInt(pad, 2)) + styleDim.Render(hint) + "\n")
@@ -353,7 +356,7 @@ func (m *TUI) View() string {
 		b.WriteString(clipDisplay(head, m.width) + "\n")
 	}
 
-	bodyH := maxInt(m.height-2, 1)
+	bodyH := maxInt(m.height-2-composerHeight, 1)
 	leftW, rightW := paneWidths(m.width)
 	bodyRows := make([]string, 0, bodyH)
 
@@ -376,14 +379,6 @@ func (m *TUI) View() string {
 	if contentH < 0 {
 		contentH = 0
 	}
-	composerRow, msgRows := -1, contentH
-	if m.composing {
-		composerRow = contentH - 1
-		msgRows = contentH - 1
-		if msgRows < 0 {
-			msgRows = 0
-		}
-	}
 
 	var msgLines []string
 	switch {
@@ -394,12 +389,12 @@ func (m *TUI) View() string {
 	default:
 		msgLines = []string{styleDim.Render(clipDisplay("  选择左侧会话，按 Enter 查看消息", rightW))}
 	}
-	if len(msgLines) > msgRows {
-		msgLines = msgLines[len(msgLines)-msgRows:]
+	if len(msgLines) > contentH {
+		msgLines = msgLines[len(msgLines)-contentH:]
 	}
 
 	listStart := 0
-	if len(m.chats) > 0 && m.cursor >= contentH {
+	if len(m.chats) > 0 && contentH > 0 && m.cursor >= contentH {
 		listStart = m.cursor - contentH + 1
 	}
 	for r := 0; r < contentH; r++ {
@@ -408,7 +403,11 @@ func (m *TUI) View() string {
 		switch {
 		case len(m.chats) == 0:
 			if r == 0 {
-				leftCell = padDisplay(styleDim.Render(clipDisplay("  暂无会话", leftW)), leftW)
+				text := "  暂无会话"
+				if m.loading {
+					text = "  正在加载会话…"
+				}
+				leftCell = padDisplay(styleDim.Render(clipDisplay(text, leftW)), leftW)
 			} else {
 				leftCell = strings.Repeat(" ", leftW)
 			}
@@ -418,18 +417,16 @@ func (m *TUI) View() string {
 			leftCell = m.chatCell(i, leftW)
 		}
 
-		var rightCell string
-		switch {
-		case r == composerRow:
-			rightCell = m.composerCell(rightW)
-		case r < len(msgLines) && msgLines[r] != "":
+		rightCell := strings.Repeat(" ", rightW)
+		if r < len(msgLines) && msgLines[r] != "" {
 			rightCell = padDisplay(msgLines[r], rightW)
-		default:
-			rightCell = strings.Repeat(" ", rightW)
 		}
 		bodyRows = append(bodyRows, leftCell+styleDim.Render("│")+rightCell)
 	}
 	for _, row := range bodyRows {
+		b.WriteString(row + "\n")
+	}
+	for _, row := range m.composerBox() {
 		b.WriteString(row + "\n")
 	}
 	b.WriteString(m.statusLine())
@@ -473,11 +470,18 @@ func (m *TUI) messageLines(width int) []string {
 		if who == "" {
 			who = "?"
 		}
+		headerStyle := styleSender
+		if msg.Self {
+			headerStyle = styleSelfSender
+			if who == "?" {
+				who = "我"
+			}
+		}
 		head := who
 		if msg.Time != "" {
 			head += "  " + msg.Time
 		}
-		lines = append(lines, styleSender.Render(clipDisplay(head, width)))
+		lines = append(lines, headerStyle.Render(clipDisplay(head, width)))
 		for _, l := range wrapDisplay(strings.TrimSpace(msg.Text), inner) {
 			lines = append(lines, "  "+l)
 		}
@@ -488,16 +492,74 @@ func (m *TUI) messageLines(width int) []string {
 	return lines
 }
 
-func (m *TUI) composerCell(width int) string {
-	v := m.input.View()
-	hint := "  (Enter 发送 · Esc 取消)"
-	if lipgloss.Width(v)+lipgloss.Width(hint) <= width {
-		v += styleDim.Render(hint)
+func (m *TUI) composerBox() []string {
+	width := m.width
+	if width < 4 {
+		return []string{
+			clipDisplay("输入消息", maxInt(width, 1)),
+			clipDisplay("按 i 输入", maxInt(width, 1)),
+			strings.Repeat(" ", maxInt(width, 1)),
+		}
 	}
-	if lipgloss.Width(v) > width {
-		v = clipDisplay(fmt.Sprintf("✎ %s", m.input.Value()), width)
+	border := styleDim
+	if m.composing {
+		border = styleOpened
 	}
-	return padDisplay(v, width)
+	innerW := width - 2
+	label := " 输入消息 "
+	labelW := lipgloss.Width(label)
+	var top string
+	if width >= labelW+3 {
+		top = border.Render("╭─") + stylePaneTitle.Render(label) +
+			border.Render(strings.Repeat("─", width-labelW-3)+"╮")
+	} else {
+		top = border.Render("╭" + strings.Repeat("─", innerW) + "╮")
+	}
+	contentW := innerW - 2
+	if contentW < 1 {
+		contentW = innerW
+	}
+	content := m.composerText(contentW)
+	var mid string
+	if innerW >= 3 {
+		mid = border.Render("│") + " " + padDisplay(content, contentW) + " " + border.Render("│")
+	} else {
+		mid = border.Render("│") + padDisplay(content, innerW) + border.Render("│")
+	}
+	bottom := border.Render("╰" + strings.Repeat("─", innerW) + "╯")
+	return []string{top, mid, bottom}
+}
+
+func (m *TUI) composerText(width int) string {
+	if width < 1 {
+		width = 1
+	}
+	if m.composing {
+		view := m.input.View()
+		hint := "Enter 发送 · Esc 取消"
+		hintW := lipgloss.Width(hint)
+		if hintW+2 < width {
+			if lipgloss.Width(view) > width-hintW-2 {
+				view = clipDisplay("✎ "+m.input.Value(), maxInt(width-hintW-2, 1))
+			}
+			gap := width - lipgloss.Width(view) - hintW
+			return view + strings.Repeat(" ", maxInt(gap, 1)) + styleDim.Render(hint)
+		}
+		if lipgloss.Width(view) > width {
+			return clipDisplay("✎ "+m.input.Value(), width)
+		}
+		return padDisplay(view, width)
+	}
+	prompt := "✎ 按 i 输入飞书消息…"
+	if len(m.chats) == 0 {
+		prompt = "✎ 暂无会话，先打开左侧会话后按 i 输入"
+	}
+	hint := "i 输入"
+	if lipgloss.Width(prompt)+lipgloss.Width(hint)+2 <= width {
+		gap := width - lipgloss.Width(prompt) - lipgloss.Width(hint)
+		return styleDim.Render(prompt) + strings.Repeat(" ", maxInt(gap, 1)) + styleDim.Render(hint)
+	}
+	return styleDim.Render(clipDisplay(prompt, width))
 }
 
 func (m *TUI) statusLine() string {

@@ -126,6 +126,30 @@ func (s *Service) ensureBrowser(ctx context.Context) (*Browser, error) {
 	return b, nil
 }
 
+// ensureBrowserHeaded ensures the visible Chrome window is available for
+// explicit interactive login. Normal daemon work uses headless Chrome.
+func (s *Service) ensureBrowserHeaded(ctx context.Context) (*Browser, error) {
+	if s.browser != nil && !s.browser.headless {
+		return s.browser, nil
+	}
+	if s.browser != nil {
+		s.dropBrowser()
+	}
+	b, err := NewBrowserHeaded(ctx, s.state, s.logf)
+	if err == nil && b.headless {
+		// A leftover headless process was reused; relaunch a visible window.
+		_ = b.Close()
+		b, err = NewBrowserHeaded(ctx, s.state, s.logf)
+	}
+	if err != nil {
+		s.browserErr = err.Error()
+		return nil, fmt.Errorf("start the Feishu browser: %w", err)
+	}
+	s.browser = b
+	s.browserErr = ""
+	return b, nil
+}
+
 func (s *Service) dropBrowser() {
 	if s.browser != nil {
 		_ = s.browser.Close()
@@ -253,13 +277,14 @@ func (s *Service) Send(ctx context.Context, chatIndex int, text string) (Sent, e
 	return Sent{ChatIndex: chatIndex, Text: text}, nil
 }
 
-// Login opens the Feishu login page in the owned Chrome window. The caller
-// polls Status until the person finishes logging in (QR code / password + 2FA).
+// Login opens the Feishu login page in an owned visible Chrome window, replacing
+// a headless browser when needed. The caller polls Status until the person
+// finishes logging in (QR code / password + 2FA).
 func (s *Service) Login(ctx context.Context) (Status, error) {
 	if _, err := requireMessengerURL(s.state); err != nil {
 		return s.Status(ctx), err
 	}
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserHeaded(ctx)
 	if err != nil {
 		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
 	}
