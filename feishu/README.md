@@ -28,15 +28,15 @@ overrides the browser used by the pane.
 ## TUI
 
 - `j` / `k` move through the visible conversation list
-- `enter` open the selected conversation and load its latest messages; scrolling up lazily loads older history (one page is prefetched for the active conversation)
+- `enter` open the selected conversation and load its latest messages; scrolling up lazily loads older history (one page is prefetched for the active conversation); `u` loads an older page upward, while `d` refreshes the latest messages downward
 - the 3-second conversation refresh sends an OSC 777 notification to tuios-mini when a non-muted chat has new unread messages or when the latest message @s you (including in muted chats); repeated snapshots are suppressed
 - `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
-- mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane and an overflowing conversation list show proportional scrollbars and percentages, and the message pane opens at the latest message
+- mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (message line rendering is cached for smoother wheel scrolling; hold Shift to select terminal text); the message pane and an overflowing conversation list show proportional scrollbars and percentages, and the message pane opens at the latest message
 - messages with links (including Feishu cloud documents) show the URL on its own line as a clickable OSC 8 hyperlink (wrapped segments stay clickable)
 - `/` or `Ctrl+F` focus the conversation search box at the top of the left list (type to filter loaded conversations, Enter opens, Esc clears)
 - the conversation list reads the main scrollable feeds sidebar (not the top quick-switch strip) and pages in older chats in the background; it refreshes every few seconds, caches the list as `chats-cache.json` (0600) under the state directory, marks normal unread conversations with a red `[N]` badge and bold name and muted conversations with a dim gray `[N]` badge without bold naming, shows a proportional scrollbar/percentage when overflowing, and follows stable ids instead of list position
 - `[` / `]` select an image placeholder; `o` or clicking the placeholder/`[显示]` fetches and caches the PNG and opens it in the system image viewer on demand (avatars excluded; screenshots and emoji/sticker images stay `[图片] [显示]` placeholders until opened; the TUI stays responsive)
-- `r` refresh chats and messages
+- `u` refresh upward (load older history and show it), `d` refresh downward (refresh chats and latest messages, jump to newest); `r` remains an alias for `d`
 - `l` reopen the Feishu login page
 - `q` exit and stop the daemon and its browser
 

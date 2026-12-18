@@ -45,6 +45,7 @@ type TUI struct {
 	searching       bool
 	search          textinput.Model
 	msgScroll       int
+	msgLinesCache   tuiMessageLinesCache
 	hasOlder        bool
 	olderLoading    bool
 	olderEpoch      int
@@ -80,6 +81,7 @@ type tuiMessagesMsg struct {
 	er          error
 	older       bool
 	prefetch    bool
+	revealOlder bool
 	requestChat *Chat
 	olderEpoch  int
 }
@@ -186,6 +188,14 @@ func (m *TUI) loadMessages(chat Chat) tea.Cmd {
 }
 
 func (m *TUI) loadOlderMessages(chat Chat, prefetch bool) tea.Cmd {
+	return m.loadOlderMessagesWithReveal(chat, prefetch, false)
+}
+
+func (m *TUI) loadOlderMessagesManual(chat Chat) tea.Cmd {
+	return m.loadOlderMessagesWithReveal(chat, false, true)
+}
+
+func (m *TUI) loadOlderMessagesWithReveal(chat Chat, prefetch, reveal bool) tea.Cmd {
 	m.olderEpoch++
 	epoch := m.olderEpoch
 	requestChat := chat
@@ -198,6 +208,7 @@ func (m *TUI) loadOlderMessages(chat Chat, prefetch bool) tea.Cmd {
 			er:          err,
 			older:       true,
 			prefetch:    prefetch,
+			revealOlder: reveal,
 			requestChat: &requestChat,
 			olderEpoch:  epoch,
 		}
@@ -363,6 +374,13 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				addedLines := afterLines - beforeLines
 				if addedLines > 0 && (!msg.prefetch || m.msgScroll > 0) {
 					m.msgScroll += addedLines
+				}
+				if msg.revealOlder {
+					if addedLines > 0 {
+						m.msgScroll = beforeLines
+					} else {
+						m.msgScroll += maxInt(contentH-1, 1)
+					}
 				}
 				maxUp := maxInt(afterLines-contentH, 0)
 				if m.msgScroll < 0 {
@@ -558,15 +576,10 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		var st Status
 		_ = CallOnce(m.ctx, m.state, "shutdown", nil, &st)
 		return m, tea.Quit
-	case "r":
-		m.loading = true
-		m.autoTried = true
-		m.hasOlder = false
-		m.olderLoading = false
-		if chat, ok := m.activeChat(); ok {
-			return m, tea.Batch(m.loadChats(), m.loadMessages(chat))
-		}
-		return m, m.loadChats()
+	case "u":
+		return m.refreshMessagesUp()
+	case "d", "r":
+		return m.refreshMessagesDown()
 	case "l":
 		m.loading = true
 		return m, m.login()
@@ -629,6 +642,55 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.input.Focus()
 	}
 	return m, nil
+}
+
+func (m *TUI) refreshMessagesDown() (tea.Model, tea.Cmd) {
+	m.loading = true
+	m.autoTried = true
+	m.hasOlder = false
+	m.olderLoading = false
+	m.msgScroll = 0
+	m.msg = "正在向下刷新最新消息…"
+	if chat, ok := m.activeChat(); ok {
+		return m, tea.Batch(m.loadChats(), m.loadMessages(chat))
+	}
+	return m, m.loadChats()
+}
+
+func (m *TUI) refreshMessagesUp() (tea.Model, tea.Cmd) {
+	if m.loading {
+		m.msg = "正在加载消息…"
+		return m, nil
+	}
+	chat, ok := m.activeChat()
+	if !ok {
+		m.msg = "当前没有可刷新的会话"
+		return m, nil
+	}
+	pageStep := 1
+	if _, contentH, _, _, _ := m.layoutMetrics(); contentH > 1 {
+		pageStep = contentH - 1
+	}
+	if m.olderLoading {
+		m.scrollMessages(pageStep)
+		m.msg = "正在加载更早消息…"
+		return m, nil
+	}
+	if !m.hasOlder {
+		if len(m.messages) == 0 {
+			m.msg = "当前会话没有消息"
+			return m, nil
+		}
+		before := m.msgScroll
+		m.scrollMessages(pageStep)
+		if m.msgScroll == before {
+			m.msg = "已到最早消息"
+		}
+		return m, nil
+	}
+	m.olderLoading = true
+	m.msg = "正在向上加载更早消息…"
+	return m, m.loadOlderMessagesManual(chat)
 }
 
 func (m *TUI) clamp() {
@@ -923,6 +985,7 @@ func (m *TUI) maybeLoadOlderMessages(contentH int) tea.Cmd {
 		return nil
 	}
 	m.olderLoading = true
+	m.msg = "正在加载更早消息…"
 	return m.loadOlderMessages(chat, false)
 }
 
@@ -974,7 +1037,7 @@ func (m *TUI) View() string {
 	if len(m.chats) > 0 {
 		headStyled += styleDim.Render(fmt.Sprintf(" · %d 个会话", len(m.chats)))
 	}
-	hint := "j/k 选择 · / 搜索 · Enter 打开 · i 输入 · r 刷新 · l 登录 · q 退出"
+	hint := "j/k 选择 · / 搜索 · Enter 打开 · i 输入 · u↑刷新 d↓刷新 · l 登录 · q 退出"
 	if lipgloss.Width(headStyled)+2+lipgloss.Width(hint) <= m.width {
 		pad := m.width - lipgloss.Width(headStyled) - lipgloss.Width(hint)
 		b.WriteString(headStyled + strings.Repeat(" ", maxInt(pad, 2)) + styleDim.Render(hint) + "\n")
@@ -1212,7 +1275,66 @@ func (m *TUI) messageLines(width int) []string {
 	return lines
 }
 
+type tuiMessageLinesCache struct {
+	valid       bool
+	width       int
+	imageCursor int
+	fingerprint uint64
+	lines       []string
+	hits        map[int]tuiImageLine
+}
+
+func messageLinesFingerprint(messages []Message, imageCursor int) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mixByte := func(b byte) {
+		h ^= uint64(b)
+		h *= prime64
+	}
+	mixInt := func(v int) {
+		u := uint64(v)
+		for i := 0; i < 8; i++ {
+			mixByte(byte(u))
+			u >>= 8
+		}
+	}
+	mixString := func(s string) {
+		for i := 0; i < len(s); i++ {
+			mixByte(s[i])
+		}
+		mixByte(0xff)
+	}
+	mixInt(imageCursor)
+	mixInt(len(messages))
+	for _, msg := range messages {
+		mixString(msg.Sender)
+		mixString(msg.Time)
+		mixString(msg.Text)
+		mixInt(msg.Index)
+		if msg.Self {
+			mixByte(1)
+		} else {
+			mixByte(0)
+		}
+		mixInt(len(msg.Images))
+		for _, img := range msg.Images {
+			mixString(img)
+		}
+	}
+	return h
+}
+
 func (m *TUI) messageLinesWithImages(width int) ([]string, map[int]tuiImageLine) {
+	fingerprint := messageLinesFingerprint(m.messages, m.imageCursor)
+	if m.msgLinesCache.valid &&
+		m.msgLinesCache.width == width &&
+		m.msgLinesCache.imageCursor == m.imageCursor &&
+		m.msgLinesCache.fingerprint == fingerprint {
+		return m.msgLinesCache.lines, m.msgLinesCache.hits
+	}
 	inner := maxInt(width-2, 4)
 	var lines []string
 	hits := make(map[int]tuiImageLine)
@@ -1273,6 +1395,14 @@ func (m *TUI) messageLinesWithImages(width int) ([]string, map[int]tuiImageLine)
 		if i < len(m.messages)-1 {
 			lines = append(lines, "")
 		}
+	}
+	m.msgLinesCache = tuiMessageLinesCache{
+		valid:       true,
+		width:       width,
+		imageCursor: m.imageCursor,
+		fingerprint: fingerprint,
+		lines:       lines,
+		hits:        hits,
 	}
 	return lines, hits
 }
