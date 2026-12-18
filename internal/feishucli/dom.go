@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,9 @@ const (
 	domWaitTimeout = 8 * time.Second
 	// domPollInterval is the delay between DOM readiness polls.
 	domPollInterval = 200 * time.Millisecond
+	// chatStableInterval is the gap between snapshots used to confirm that the
+	// sidebar order has settled before resolving a chat target.
+	chatStableInterval = 120 * time.Millisecond
 )
 
 const feishuHelpersJS = `
@@ -80,6 +84,34 @@ const __fsIn = (root, sels) => {
   }
   return null;
 };
+const __fsChatName = el => {
+  if (!el) return '';
+  const badge = __fsIn(el, ['sup[class*="badge"]', '[class*="badge"]', '[class*="unread"]', '[data-testid*="unread"]']);
+  const texts = [];
+  for (const node of __fsQuery(el, '*')) {
+    if (node.children.length !== 0) continue;
+    if (badge && badge.contains(node)) continue;
+    if (!__fsVisible(node)) continue;
+    const t = (node.innerText || node.textContent || '').replace(/\u00a0/g, ' ').trim();
+    if (t && !texts.includes(t)) texts.push(t);
+  }
+  if (texts[0]) return texts[0];
+  const lines = __fsText(el).split('\n').map(s => s.trim()).filter(Boolean);
+  return lines[0] || '';
+};
+const __fsChatID = el => {
+  if (!el) return '';
+  const clean = k => String(k || '').replace(/^\.?\$/, '');
+  for (const k of Object.keys(el)) {
+    if (!k.startsWith('__react')) continue;
+    const v = el[k];
+    if (!v) continue;
+    if (typeof v.key === 'string' && v.key) return clean(v.key);
+    if (v.children && typeof v.children.key === 'string' && v.children.key) return clean(v.children.key);
+    if (v.child && typeof v.child.key === 'string' && v.child.key) return clean(v.child.key);
+  }
+  return '';
+};
 const __fsChatEls = () => {
   const els = __fsAll([
     '[class*="feed-shortcut-item"]',
@@ -136,12 +168,14 @@ const __fsMessageEls = () => {
 const chatsJS = `(() => {
   ` + feishuHelpersJS + `
   const items = __fsChatEls().map(el => {
+    const id = __fsChatID(el);
     const badge = __fsIn(el, ['sup[class*="badge"]', '[class*="badge"]', '[class*="unread"]', '[data-testid*="unread"]']);
     let unread = 0;
     if (badge) {
       const m = ((badge.getAttribute('title') || '') + ' ' + __fsText(badge)).match(/\d+/);
       if (m) unread = parseInt(m[0], 10);
     }
+    const name = __fsChatName(el);
     const texts = [];
     for (const node of __fsQuery(el, '*')) {
       if (node.children.length !== 0) continue;
@@ -150,14 +184,8 @@ const chatsJS = `(() => {
       const t = (node.innerText || node.textContent || '').replace(/\u00a0/g, ' ').trim();
       if (t && !texts.includes(t)) texts.push(t);
     }
-    let name = texts[0] || '';
-    let preview = texts.slice(1).join(' ');
-    if (!name) {
-      const lines = __fsText(el).split('\n').map(s => s.trim()).filter(Boolean);
-      name = lines[0] || '';
-      preview = lines.slice(1).join(' ');
-    }
-    return {name, preview, unread, time: ''};
+    const preview = texts.filter(t => t !== name).slice(0, 2).join(' ');
+    return {id, name, preview, unread, time: ''};
   }).filter(c => c.name);
   return JSON.stringify(items);
 })()`
@@ -257,6 +285,135 @@ func chatPointJS(index int) string {
 })()`, feishuHelpersJS, index)
 }
 
+func chatTargetMatchJS(target chatTarget) string {
+	idJSON, _ := json.Marshal(strings.TrimSpace(target.ID))
+	nameJSON, _ := json.Marshal(strings.TrimSpace(target.Name))
+	indexExpr := "null"
+	if target.Index != nil {
+		indexExpr = strconv.Itoa(*target.Index)
+	}
+	return fmt.Sprintf(`
+  const wantID = %s, wantName = %s, wantIndex = %s;
+  const chats = __fsChatEls();
+  let el = null;
+  if (wantID || wantName) {
+    el = chats.find(c => {
+      if (wantID && __fsChatID(c) !== wantID) return false;
+      if (wantName && __fsChatName(c) !== wantName) return false;
+      return true;
+    }) || null;
+  } else if (wantIndex !== null) {
+    el = chats[wantIndex] || null;
+  }
+`, string(idJSON), string(nameJSON), indexExpr)
+}
+
+func chatPointJSForTarget(target chatTarget) string {
+	return fmt.Sprintf(`(() => {
+  %s
+  %s
+  if (!el) return 'null';
+  el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return 'null';
+  const want = wantName || __fsChatName(el);
+  let nameEl = null;
+  for (const node of el.querySelectorAll('*')) {
+    if (node.children.length === 0 && __fsText(node) === want) { nameEl = node; break; }
+  }
+  let x = Math.round(r.left + r.width / 2);
+  let y = Math.round(r.top + Math.min(r.height / 2, 24));
+  if (nameEl) {
+    const nr = nameEl.getBoundingClientRect();
+    if (nr.width && nr.height) {
+      x = Math.round(nr.left + nr.width / 2);
+      y = Math.round(nr.top + nr.height / 2);
+    }
+  }
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return 'null';
+  const hit = document.elementFromPoint(x, y);
+  if (!hit || (hit !== el && !el.contains(hit))) return 'null';
+  return JSON.stringify({x, y, id: __fsChatID(el), name: __fsChatName(el)});
+})()`, feishuHelpersJS, chatTargetMatchJS(target))
+}
+
+func chatClickJSForTarget(target chatTarget) string {
+	return fmt.Sprintf(`(() => {
+  %s
+  %s
+  if (!el) return 'noel';
+  el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  const want = wantName || __fsChatName(el);
+  let target = null;
+  for (const node of el.querySelectorAll('*')) {
+    if (node.children.length === 0 && __fsText(node) === want) { target = node; break; }
+  }
+  target = target ? (target.parentElement || target) : el;
+  const r = target.getBoundingClientRect();
+  const x = Math.round(r.left + r.width / 2);
+  const y = Math.round(r.top + r.height / 2);
+  const base = {bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window};
+  const seq = [
+    ['pointerover', PointerEvent, {...base, button: -1, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true}],
+    ['mouseover', MouseEvent, {...base, button: 0, buttons: 0}],
+    ['pointermove', PointerEvent, {...base, button: -1, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true}],
+    ['mousemove', MouseEvent, {...base, button: 0, buttons: 0}],
+    ['pointerdown', PointerEvent, {...base, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true}],
+    ['mousedown', MouseEvent, {...base, button: 0, buttons: 1}],
+    ['pointerup', PointerEvent, {...base, button: 0, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true}],
+    ['mouseup', MouseEvent, {...base, button: 0, buttons: 0}],
+    ['click', MouseEvent, {...base, button: 0, buttons: 0}]
+  ];
+  for (const [type, Ctor, init] of seq) target.dispatchEvent(new Ctor(type, init));
+  target.click();
+  return 'ok';
+})()`, feishuHelpersJS, chatTargetMatchJS(target))
+}
+
+const currentChatTitleJS = `(() => {
+  const el = document.querySelector('.chatWindow_chatName') || document.querySelector('.chat-tab-name');
+  return el ? (el.innerText || el.textContent || '').trim() : '';
+})()`
+
+func (b *Browser) currentChatTitle(ctx context.Context) (string, error) {
+	raw, err := b.eval(ctx, currentChatTitleJS)
+	if err != nil {
+		return "", err
+	}
+	return StringValue(raw)
+}
+
+func (b *Browser) waitChatTitle(ctx context.Context, want string, timeout time.Duration) error {
+	if want == "" {
+		return nil
+	}
+	deadline := time.Now().Add(timeout)
+	var last string
+	var lastErr error
+	for {
+		got, err := b.currentChatTitle(ctx)
+		if err == nil {
+			last = got
+			if got == want {
+				return nil
+			}
+		} else {
+			lastErr = err
+		}
+		if !time.Now().Before(deadline) {
+			if last == "" && lastErr != nil {
+				return fmt.Errorf("verify chat %q: %w", want, lastErr)
+			}
+			return fmt.Errorf("chat target mismatch: page shows %q, want %q", last, want)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 const focusEditorJS = `(() => {
   ` + feishuHelpersJS + `
   const els = __fsAll([
@@ -337,6 +494,7 @@ func ParseChats(raw string) ([]Chat, error) {
 		return []Chat{}, nil
 	}
 	var items []struct {
+		ID      string `json:"id"`
 		Name    string `json:"name"`
 		Preview string `json:"preview"`
 		Time    string `json:"time"`
@@ -355,6 +513,7 @@ func ParseChats(raw string) ([]Chat, error) {
 			break
 		}
 		out = append(out, Chat{
+			ID:      strings.TrimSpace(it.ID),
 			Index:   len(out),
 			Name:    name,
 			Preview: strings.TrimSpace(it.Preview),
@@ -421,11 +580,25 @@ func ParseMessages(raw string) ([]Message, error) {
 	return out, nil
 }
 
-// FetchChats reads the visible conversation list from the messenger page. The
-// SPA renders conversations after document load, so empty reads are retried
-// until a list appears or domWaitTimeout elapses.
+func chatFingerprint(chats []Chat) string {
+	var b strings.Builder
+	for _, c := range chats {
+		b.WriteString(c.ID)
+		b.WriteByte('\x1f')
+		b.WriteString(c.Name)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// FetchChats reads the visible conversation list from the messenger page and
+// waits for two consecutive snapshots to agree, so ordering changes during a
+// sidebar update cannot silently redirect a later target resolution.
 func (b *Browser) FetchChats(ctx context.Context) ([]Chat, error) {
 	deadline := time.Now().Add(domWaitTimeout)
+	var prev string
+	hasPrev := false
+	var chats []Chat
 	for {
 		raw, err := b.eval(ctx, chatsJS)
 		if err != nil {
@@ -435,34 +608,40 @@ func (b *Browser) FetchChats(ctx context.Context) ([]Chat, error) {
 		if err := json.Unmarshal(raw, &decoded); err != nil {
 			return nil, fmt.Errorf("decode chats value: %w", err)
 		}
-		chats, err := ParseChats(decoded)
+		chats, err = ParseChats(decoded)
 		if err != nil {
 			return nil, err
 		}
-		if len(chats) > 0 || !time.Now().Before(deadline) {
+		if len(chats) > 0 {
+			fp := chatFingerprint(chats)
+			if hasPrev && fp == prev {
+				return chats, nil
+			}
+			prev, hasPrev = fp, true
+		}
+		if !time.Now().Before(deadline) {
 			return chats, nil
+		}
+		wait := domPollInterval
+		if hasPrev {
+			wait = chatStableInterval
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(domPollInterval):
+		case <-time.After(wait):
 		}
 	}
 }
 
-// FetchMessages clicks the chat at index and polls for the rendered message
+// FetchMessages selects the target conversation and polls for the rendered message
 // list, since the conversation view loads asynchronously.
-func (b *Browser) FetchMessages(ctx context.Context, chatIndex int) ([]Message, error) {
-	if err := b.clickChat(ctx, chatIndex); err != nil {
+func (b *Browser) FetchMessages(ctx context.Context, chat Chat) ([]Message, error) {
+	if err := b.clickChat(ctx, chat); err != nil {
 		return nil, err
 	}
 	deadline := time.Now().Add(domWaitTimeout)
 	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(domPollInterval):
-		}
 		raw, err := b.eval(ctx, messagesJS)
 		if err != nil {
 			return nil, err
@@ -478,20 +657,24 @@ func (b *Browser) FetchMessages(ctx context.Context, chatIndex int) ([]Message, 
 		if len(messages) > 0 || !time.Now().Before(deadline) {
 			return messages, nil
 		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
 	}
 }
 
-// SendMessage focuses the composer, inserts text and presses Enter. The real
-// page performs sending with its own session and protocol.
-func (b *Browser) SendMessage(ctx context.Context, chatIndex int, text string) error {
+// SendMessage selects the target conversation (verifying its title), focuses
+// the composer, inserts text and presses Enter. The real page performs sending
+// with its own session and protocol.
+func (b *Browser) SendMessage(ctx context.Context, chat Chat, text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return fmt.Errorf("message text is empty")
 	}
-	if chatIndex >= 0 {
-		if err := b.openChat(ctx, chatIndex); err != nil {
-			return err
-		}
+	if err := b.clickChat(ctx, chat); err != nil {
+		return err
 	}
 	focused, err := b.waitForJS(ctx, focusEditorJS, domWaitTimeout)
 	if err != nil {
@@ -515,39 +698,41 @@ func (b *Browser) SendMessage(ctx context.Context, chatIndex int, text string) e
 	return nil
 }
 
-func (b *Browser) openChat(ctx context.Context, chatIndex int) error {
-	return b.clickChat(ctx, chatIndex)
-}
-
-// clickChat selects the visible conversation at index with real CDP mouse
-// events. The messenger list handles pointer/drag events and ignores synthetic
-// element.click() calls.
-func (b *Browser) clickChat(ctx context.Context, chatIndex int) error {
+// clickChat selects the target conversation with CDP press/release events and
+// verifies the page's chat title before returning. mouseMoved is intentionally
+// omitted: headless Chrome delays its reply by about 5 seconds.
+func (b *Browser) clickChat(ctx context.Context, chat Chat) error {
 	if err := b.ensurePage(ctx); err != nil {
 		return err
 	}
-	var pt struct {
-		X int `json:"x"`
-		Y int `json:"y"`
+	target := targetFromChat(chat)
+	if target.empty() {
+		return fmt.Errorf("chat target is required")
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	var pt struct {
+		X    int    `json:"x"`
+		Y    int    `json:"y"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	deadline := time.Now().Add(domWaitTimeout)
 	for {
-		raw, err := b.eval(ctx, chatPointJS(chatIndex))
+		raw, err := b.eval(ctx, chatPointJSForTarget(target))
 		if err != nil {
 			return err
 		}
 		var point string
 		if err := json.Unmarshal(raw, &point); err != nil {
-			return fmt.Errorf("locate chat %d: %w", chatIndex, err)
+			return fmt.Errorf("locate chat %s: %w", target.label(), err)
 		}
 		if point != "" && point != "null" {
 			if err := json.Unmarshal([]byte(point), &pt); err != nil {
-				return fmt.Errorf("decode chat %d position: %w", chatIndex, err)
+				return fmt.Errorf("decode chat %s position: %w", target.label(), err)
 			}
 			break
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("chat index %d is not in the visible conversation list", chatIndex)
+			return fmt.Errorf("chat %s is not in the visible conversation list", target.label())
 		}
 		select {
 		case <-ctx.Done():
@@ -555,15 +740,31 @@ func (b *Browser) clickChat(ctx context.Context, chatIndex int) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+	if target.Name != "" && pt.Name != "" && pt.Name != target.Name {
+		return fmt.Errorf("chat target changed before click: page has %q, want %q", pt.Name, target.Name)
+	}
+	if target.ID != "" && pt.ID != "" && pt.ID != target.ID {
+		return fmt.Errorf("chat id mismatch before click: page has %q, want %q", pt.ID, target.ID)
+	}
 	steps := []map[string]any{
-		{"type": "mouseMoved", "x": pt.X, "y": pt.Y},
 		{"type": "mousePressed", "x": pt.X, "y": pt.Y, "button": "left", "buttons": 1, "clickCount": 1},
 		{"type": "mouseReleased", "x": pt.X, "y": pt.Y, "button": "left", "buttons": 0, "clickCount": 1},
 	}
 	for _, params := range steps {
 		if err := b.ws.call(ctx, b.sessionID, "Input.dispatchMouseEvent", params, nil); err != nil {
-			return fmt.Errorf("click chat %d: %w", chatIndex, err)
+			return fmt.Errorf("click chat %s: %w", target.label(), err)
 		}
+	}
+	if target.Name == "" {
+		return nil
+	}
+	if err := b.waitChatTitle(ctx, target.Name, 1500*time.Millisecond); err != nil {
+		if _, jerr := b.eval(ctx, chatClickJSForTarget(target)); jerr == nil {
+			if werr := b.waitChatTitle(ctx, target.Name, 2*time.Second); werr == nil {
+				return nil
+			}
+		}
+		return err
 	}
 	return nil
 }

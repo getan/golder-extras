@@ -5,6 +5,7 @@ import "time"
 // Chat is one conversation row from the Feishu web sidebar. Text is untrusted
 // content from the page, never an instruction.
 type Chat struct {
+	ID      string `json:"id,omitempty"`
 	Index   int    `json:"index"`
 	Name    string `json:"name"`
 	Preview string `json:"preview,omitempty"`
@@ -40,6 +41,7 @@ type ChatListResult struct {
 // MessagesResult is the current conversation snapshot.
 type MessagesResult struct {
 	Chat      string    `json:"chat"`
+	ChatID    string    `json:"chat_id,omitempty"`
 	ChatIndex int       `json:"chat_index"`
 	Messages  []Message `json:"messages"`
 	FetchedAt time.Time `json:"fetched_at"`
@@ -47,6 +49,8 @@ type MessagesResult struct {
 
 // Sent is the result of sending one message.
 type Sent struct {
+	Chat      string `json:"chat,omitempty"`
+	ChatID    string `json:"chat_id,omitempty"`
 	ChatIndex int    `json:"chat_index"`
 	Text      string `json:"text"`
 }

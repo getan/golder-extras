@@ -89,13 +89,18 @@ func TestMCPSendDirectDoesNotRequestConfirmation(t *testing.T) {
 	if strings.Contains(string(schema), "confirm_id") {
 		t.Fatalf("feishu_send schema still exposes confirm_id: %s", schema)
 	}
+	for _, want := range []string{`"chat_id"`, `"name"`, `"chat_index"`, `"anyOf"`} {
+		if !strings.Contains(string(schema), want) {
+			t.Fatalf("feishu_send schema missing %s: %s", want, schema)
+		}
+	}
 	if !strings.Contains(sendTool.Description, "immediately") {
 		t.Errorf("feishu_send description = %q", sendTool.Description)
 	}
 
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "feishu_send",
-		Arguments: map[string]any{"chat_index": 2, "text": "hello"},
+		Arguments: map[string]any{"chat_id": "chat-2", "text": "hello"},
 	})
 	if err != nil {
 		t.Fatalf("call feishu_send: %v", err)
@@ -108,8 +113,11 @@ func TestMCPSendDirectDoesNotRequestConfirmation(t *testing.T) {
 		if params["direct"] != true {
 			t.Fatalf("daemon send params direct = %v, want true: %+v", params["direct"], params)
 		}
-		if params["chat_index"] != float64(2) || params["text"] != "hello" {
+		if params["chat_id"] != "chat-2" || params["text"] != "hello" {
 			t.Fatalf("daemon send params = %+v", params)
+		}
+		if _, has := params["chat_index"]; has {
+			t.Fatalf("chat_index must not be sent when chat_id is provided: %+v", params)
 		}
 		if _, has := params["confirm_id"]; has {
 			t.Fatalf("confirm_id must not be sent: %+v", params)
@@ -170,18 +178,18 @@ func TestMCPLeanQueriesAndMessageImages(t *testing.T) {
 			switch req.Method {
 			case "chats":
 				return ChatListResult{Chats: []Chat{
-					{Index: 0, Name: "产品群", Preview: "上线讨论"},
-					{Index: 1, Name: "RAG产研群", Preview: "检索"},
+					{ID: "chat-0", Index: 0, Name: "产品群", Preview: "上线讨论"},
+					{ID: "chat-1", Index: 1, Name: "RAG产研群", Preview: "检索"},
 				}}, nil
 			case "messages":
 				var p chatParams
 				if err := json.Unmarshal(req.Params, &p); err != nil {
 					return nil, err
 				}
-				if p.ChatIndex != 3 {
-					return nil, fmt.Errorf("chat_index = %d, want 3", p.ChatIndex)
+				if p.Name != "产品群" && p.ChatID != "chat-0" {
+					return nil, fmt.Errorf("unexpected chat target: id=%q name=%q", p.ChatID, p.Name)
 				}
-				return MessagesResult{Chat: "产品群", ChatIndex: 3, Messages: []Message{
+				return MessagesResult{Chat: "产品群", ChatID: "chat-0", ChatIndex: 0, Messages: []Message{
 					{Index: 0, Sender: "张三", Text: "看截图", Images: []string{imageURL}},
 					{Index: 1, Sender: "李四", Text: "好的"},
 				}}, nil
@@ -242,13 +250,13 @@ func TestMCPLeanQueriesAndMessageImages(t *testing.T) {
 	if err := json.Unmarshal([]byte(mcpTextResult(t, chatsRes)), &chats); err != nil {
 		t.Fatalf("decode chats: %v", err)
 	}
-	if len(chats.Chats) != 1 || chats.Chats[0].Index != 1 || chats.Chats[0].Name != "RAG产研群" {
+	if len(chats.Chats) != 1 || chats.Chats[0].ID != "chat-1" || chats.Chats[0].Index != 1 || chats.Chats[0].Name != "RAG产研群" {
 		t.Fatalf("filtered chats = %+v", chats.Chats)
 	}
 
 	defRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "feishu_messages",
-		Arguments: map[string]any{"chat_index": 3, "query": "截图"},
+		Arguments: map[string]any{"name": "产品群", "query": "截图"},
 	})
 	if err != nil {
 		t.Fatalf("call feishu_messages: %v", err)
@@ -266,6 +274,9 @@ func TestMCPLeanQueriesAndMessageImages(t *testing.T) {
 	if len(summary.Messages) != 1 || summary.Messages[0].Index != 0 || summary.Messages[0].ImageCount != 1 {
 		t.Fatalf("filtered messages = %+v", summary.Messages)
 	}
+	if summary.ChatID != "chat-0" {
+		t.Fatalf("message summary chat_id = %q, want chat-0", summary.ChatID)
+	}
 	if summary.ImagesIncluded != 0 {
 		t.Fatalf("images_included = %d, want 0", summary.ImagesIncluded)
 	}
@@ -275,7 +286,7 @@ func TestMCPLeanQueriesAndMessageImages(t *testing.T) {
 
 	imgRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "feishu_messages",
-		Arguments: map[string]any{"chat_index": 3, "include_images": true},
+		Arguments: map[string]any{"chat_id": "chat-0", "include_images": true},
 	})
 	if err != nil {
 		t.Fatalf("call feishu_messages with images: %v", err)

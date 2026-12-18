@@ -67,6 +67,8 @@ func run(args []string, out, errOut io.Writer) error {
 	stateDir := fs.String("state", "", "private state directory (default: ~/.local/state/golder-feishu)")
 	version := fs.Bool("version", false, "print the version")
 	chat := fs.Int("chat", 0, "for messages/send: conversation index from `chats`")
+	chatName := fs.String("name", "", "for messages/send: conversation name")
+	chatID := fs.String("chat-id", "", "for messages/send: stable conversation id from chats/MCP")
 	outPath := fs.String("out", "", "for dump: where to save the page HTML")
 	urlFlag := fs.String("url", "", "for login: Feishu tenant messenger URL (saved to the state directory)")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
@@ -158,7 +160,7 @@ func run(args []string, out, errOut io.Writer) error {
 		}
 		var res feishucli.MessagesResult
 		if err := feishucli.CallOnce(ctx, state, "messages",
-			map[string]any{"chat_index": idx}, &res); err != nil {
+			cliChatParams(idx, *chatName, *chatID), &res); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "== %s (#%d) · %d messages ==\n", res.Chat, res.ChatIndex, len(res.Messages))
@@ -188,9 +190,9 @@ func run(args []string, out, errOut io.Writer) error {
 	case "send":
 		text := strings.TrimSpace(strings.Join(fs.Args(), " "))
 		if text == "" {
-			return fmt.Errorf("usage: golder-feishu send [-chat N] <text>")
+			return fmt.Errorf("usage: golder-feishu send [-chat N | -name NAME | -chat-id ID] <text>")
 		}
-		return sendMessage(ctx, state, out, *chat, text)
+		return sendMessage(ctx, state, out, *chat, *chatName, *chatID, text)
 	case "pending":
 		return showPending(ctx, state, out)
 	case "approve", "deny":
@@ -409,10 +411,26 @@ func chromeLogin(ctx context.Context, state feishucli.State, out io.Writer) erro
 	return fmt.Errorf("等待飞书登录超时（10 分钟）；请重新运行 golder-feishu login")
 }
 
-func sendMessage(ctx context.Context, state feishucli.State, out io.Writer, chatIndex int, text string) error {
+func cliChatParams(chatIndex int, chatName, chatID string) map[string]any {
+	params := map[string]any{"chat_index": chatIndex}
+	if v := strings.TrimSpace(chatName); v != "" {
+		params["name"] = v
+	}
+	if v := strings.TrimSpace(chatID); v != "" {
+		params["chat_id"] = v
+	}
+	return params
+}
+
+func sendMessage(ctx context.Context, state feishucli.State, out io.Writer, chatIndex int, chatName, chatID, text string) error {
+	target := cliChatParams(chatIndex, chatName, chatID)
+	first := make(map[string]any, len(target)+1)
+	for k, v := range target {
+		first[k] = v
+	}
+	first["text"] = text
 	var conf feishucli.Confirmation
-	if err := feishucli.CallOnce(ctx, state, "send",
-		map[string]any{"chat_index": chatIndex, "text": text}, &conf); err != nil {
+	if err := feishucli.CallOnce(ctx, state, "send", first, &conf); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "待确认发送：\n%s\n票据: %s\n", conf.Summary, conf.ID)
@@ -421,12 +439,28 @@ func sendMessage(ctx context.Context, state feishucli.State, out io.Writer, chat
 		map[string]any{"id": conf.ID, "approve": true}, &ok); err != nil {
 		return err
 	}
+	second := make(map[string]any, len(target)+2)
+	for k, v := range target {
+		second[k] = v
+	}
+	second["text"] = text
+	second["confirm_id"] = conf.ID
 	var sent feishucli.Sent
-	if err := feishucli.CallOnce(ctx, state, "send",
-		map[string]any{"chat_index": chatIndex, "text": text, "confirm_id": conf.ID}, &sent); err != nil {
+	if err := feishucli.CallOnce(ctx, state, "send", second, &sent); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "已发送到会话 #%d\n", chatIndex)
+	name := sent.Chat
+	if name == "" {
+		name = strings.TrimSpace(chatName)
+	}
+	if name == "" {
+		if id := strings.TrimSpace(chatID); id != "" {
+			name = "id " + id
+		} else {
+			name = fmt.Sprintf("#%d", sent.ChatIndex)
+		}
+	}
+	fmt.Fprintf(out, "已发送到会话 %s\n", name)
 	return nil
 }
 
@@ -515,8 +549,8 @@ func usage(out io.Writer) {
   golder-feishu ui          attach to a running daemon
   golder-feishu login [-url <tenant-url>]  open a browser pane (or Chrome) to log in to Feishu web
   golder-feishu chats       list the visible conversations
-  golder-feishu messages [-chat N]  print one conversation's messages
-  golder-feishu send [-chat N] <text>  send a message (confirmed in this CLI)
+  golder-feishu messages [-chat N | -name NAME | -chat-id ID]  print one conversation's messages
+  golder-feishu send [-chat N | -name NAME | -chat-id ID] <text>  send a message (confirmed in this CLI)
   golder-feishu pending     list pending confirmation tickets
   golder-feishu approve <id>  approve a ticket returned by MCP feishu_send
   golder-feishu deny <id>   deny a ticket returned by MCP feishu_send

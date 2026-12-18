@@ -220,11 +220,11 @@ func (s *Service) Chats(ctx context.Context) (ChatListResult, error) {
 	return ChatListResult{Chats: chats, FetchedAt: s.lastFetch}, nil
 }
 
-// Messages opens one conversation by sidebar index and reads its visible
-// messages.
-func (s *Service) Messages(ctx context.Context, chatIndex int) (MessagesResult, error) {
-	if chatIndex < 0 {
-		return MessagesResult{}, fmt.Errorf("chat_index must be >= 0")
+// Messages resolves one conversation by stable chat_id/name (or legacy index)
+// and reads its visible messages.
+func (s *Service) Messages(ctx context.Context, target chatTarget) (MessagesResult, error) {
+	if target.empty() {
+		return MessagesResult{}, fmt.Errorf("one of chat_id, name, or chat_index is required")
 	}
 	b, err := s.ensureBrowser(ctx)
 	if err != nil {
@@ -233,16 +233,18 @@ func (s *Service) Messages(ctx context.Context, chatIndex int) (MessagesResult, 
 	if err := s.requireMessengerAndLogin(ctx, b); err != nil {
 		return MessagesResult{}, err
 	}
-	label := fmt.Sprintf("#%d", chatIndex)
-	if chats, cerr := b.FetchChats(ctx); cerr == nil {
-		for _, c := range chats {
-			if c.Index == chatIndex {
-				label = c.Name
-				break
-			}
+	chats, err := b.FetchChats(ctx)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
 		}
+		return MessagesResult{}, err
 	}
-	messages, err := b.FetchMessages(ctx, chatIndex)
+	chat, err := resolveChat(chats, target)
+	if err != nil {
+		return MessagesResult{}, err
+	}
+	messages, err := b.FetchMessages(ctx, chat)
 	if err != nil {
 		if isConnectionError(err) {
 			s.dropBrowser()
@@ -250,17 +252,24 @@ func (s *Service) Messages(ctx context.Context, chatIndex int) (MessagesResult, 
 		return MessagesResult{}, err
 	}
 	s.lastFetch = time.Now()
-	return MessagesResult{Chat: label, ChatIndex: chatIndex, Messages: messages, FetchedAt: s.lastFetch}, nil
+	return MessagesResult{
+		Chat:      chat.Name,
+		ChatID:    chat.ID,
+		ChatIndex: chat.Index,
+		Messages:  messages,
+		FetchedAt: s.lastFetch,
+	}, nil
 }
 
-// Send types a message into the web composer of one conversation and sends it.
-func (s *Service) Send(ctx context.Context, chatIndex int, text string) (Sent, error) {
+// Send resolves one conversation by stable chat_id/name (or legacy index),
+// verifies the page title, selects it, and sends the message.
+func (s *Service) Send(ctx context.Context, target chatTarget, text string) (Sent, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Sent{}, fmt.Errorf("message text is empty")
 	}
-	if chatIndex < 0 {
-		return Sent{}, fmt.Errorf("chat_index must be >= 0")
+	if target.empty() {
+		return Sent{}, fmt.Errorf("one of chat_id, name, or chat_index is required")
 	}
 	b, err := s.ensureBrowser(ctx)
 	if err != nil {
@@ -269,13 +278,24 @@ func (s *Service) Send(ctx context.Context, chatIndex int, text string) (Sent, e
 	if err := s.requireMessengerAndLogin(ctx, b); err != nil {
 		return Sent{}, err
 	}
-	if err := b.SendMessage(ctx, chatIndex, text); err != nil {
+	chats, err := b.FetchChats(ctx)
+	if err != nil {
 		if isConnectionError(err) {
 			s.dropBrowser()
 		}
 		return Sent{}, err
 	}
-	return Sent{ChatIndex: chatIndex, Text: text}, nil
+	chat, err := resolveChat(chats, target)
+	if err != nil {
+		return Sent{}, err
+	}
+	if err := b.SendMessage(ctx, chat, text); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return Sent{}, err
+	}
+	return Sent{Chat: chat.Name, ChatID: chat.ID, ChatIndex: chat.Index, Text: text}, nil
 }
 
 // Login opens the Feishu login page in an owned visible Chrome window, replacing

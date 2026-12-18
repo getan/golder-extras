@@ -28,7 +28,8 @@ The tenant messenger URL is never hard-coded: pass it once with `-url` (saved
 - `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
 - mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane shows a proportional scrollbar and percentage and opens at the latest message
 - `/` or `Ctrl+F` focus the conversation search box at the top of the left list (type to filter loaded conversations, Enter opens, Esc clears)
-- `[` / `]` select an image placeholder; `o` or clicking `[显示]` opens it on demand with the Kitty graphics protocol (avatars excluded; screenshots and emoji/sticker images stay `[图片] [显示]` placeholders until opened; `GOLDER_FEISHU_KITTY=1`/`0` overrides detection)
+- the conversation list refreshes every few seconds; unread conversations show a red `[N]` badge and bold name, and selection/active chat follow stable ids instead of list position
+- `[` / `]` select an image placeholder; `o` or clicking the placeholder/`[显示]` opens it on demand with the Kitty graphics protocol (avatars excluded; screenshots and emoji/sticker images stay `[图片] [显示]` placeholders until opened; `GOLDER_FEISHU_KITTY=1`/`0` overrides detection)
 - `r` refresh chats and messages
 - `l` reopen the Feishu login page
 - `q` exit and stop the daemon and its browser
@@ -37,13 +38,17 @@ The tenant messenger URL is never hard-coded: pass it once with `-url` (saved
 
 ```sh
 golder-feishu chats
-golder-feishu messages -chat 0
-golder-feishu send -chat 0 "hello"
+golder-feishu messages -name "RAG产研群"
+golder-feishu send -name "RAG产研群" "hello"
 golder-feishu pending
 golder-feishu approve <id>
 golder-feishu deny <id>
 golder-feishu dump -out page.html
 ```
+
+`-chat N` still works as a legacy alias for the current sidebar position, but
+that position can shift when the list changes; prefer `-name` or `-chat-id`
+(ids come from MCP `feishu_chats` or the MCP result payload).
 
 `dump` saves the current page HTML so the DOM selectors can be tuned against a
 real logged-in page when Feishu changes its frontend.
@@ -53,10 +58,9 @@ real logged-in page when Feishu changes its frontend.
 `golder-feishu connect` registers `mcp:feishu`. Tools:
 
 - `feishu_status`: login and browser state
-- `feishu_chats`: visible conversation list; optional `query` filters name/preview while preserving sidebar indexes
-- `feishu_messages`: visible messages of one conversation (`chat_index`); optional `query` filters sender/text/`[图片]`, and `include_images: true` attaches up to 8 PNG image blocks on demand (`image_count` placeholders are always reported)
-- `feishu_send`: sends `text` to `chat_index` immediately (visible to other
-  people and cannot be undone).
+- `feishu_chats`: visible conversation list; returns stable `id`, current `index`, name/preview/unread; optional `query` filters name/preview
+- `feishu_messages`: visible messages of one conversation; target by `chat_id` or `name` (either is enough; legacy `chat_index` is positional and can shift); optional `query` filters sender/text/`[图片]`, and `include_images: true` attaches up to 8 PNG image blocks on demand (`image_count` placeholders are always reported)
+- `feishu_send`: target by `chat_id` or `name` and send `text` immediately; the selected conversation title is verified before typing/sending (visible to other people and cannot be undone).
 
 The tool surface stays four orthogonal tools: search and image access are
 parameters on the existing read tools, not separate overlapping tools.

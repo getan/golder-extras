@@ -27,26 +27,29 @@ type TUI struct {
 	ctx   context.Context
 	state State
 
-	width, height int
-	chats         []Chat
-	cursor        int
-	active        int
-	messages      []Message
-	status        Status
-	loading       bool
-	autoTried     bool
-	composing     bool
-	input         textinput.Model
-	searching     bool
-	search        textinput.Model
-	msgScroll     int
-	imageCursor   int
-	imageLoading  bool
-	imagePaths    map[string]string
-	preview       func(string) tea.Cmd
-	err           error
-	errTicks      int
-	msg           string
+	width, height   int
+	chats           []Chat
+	cursor          int
+	active          int
+	activeID        string
+	activeName      string
+	messages        []Message
+	status          Status
+	loading         bool
+	autoTried       bool
+	composing       bool
+	input           textinput.Model
+	searching       bool
+	search          textinput.Model
+	msgScroll       int
+	imageCursor     int
+	imageLoading    bool
+	imagePaths      map[string]string
+	preview         func(string) tea.Cmd
+	chatsRefreshing bool
+	err             error
+	errTicks        int
+	msg             string
 }
 
 type tuiStatusMsg struct {
@@ -59,13 +62,19 @@ type tuiChatsMsg struct {
 	er  error
 }
 
+type tuiChatsRefreshMsg struct {
+	res ChatListResult
+	er  error
+}
+
 type tuiMessagesMsg struct {
 	res MessagesResult
 	er  error
 }
 
 type tuiSentMsg struct {
-	er error
+	chat *Chat
+	er   error
 }
 
 type tuiActionMsg struct {
@@ -148,32 +157,62 @@ func (m *TUI) loadChats() tea.Cmd {
 	}
 }
 
-func (m *TUI) loadMessages(chatIndex int) tea.Cmd {
+func (m *TUI) loadMessages(chat Chat) tea.Cmd {
 	return func() tea.Msg {
+		params := chatTargetParams(chat)
 		var res MessagesResult
-		err := CallOnce(m.ctx, m.state, "messages", map[string]int{"chat_index": chatIndex}, &res)
+		err := CallOnce(m.ctx, m.state, "messages", params, &res)
 		return tuiMessagesMsg{res: res, er: err}
 	}
 }
 
-func (m *TUI) sendMessage(chatIndex int, text string) tea.Cmd {
+func (m *TUI) refreshChatsQuiet() tea.Cmd {
 	return func() tea.Msg {
+		var res ChatListResult
+		err := CallOnce(m.ctx, m.state, "chats", nil, &res)
+		return tuiChatsRefreshMsg{res: res, er: err}
+	}
+}
+
+func chatTargetParams(chat Chat) map[string]any {
+	params := map[string]any{"chat_index": chat.Index}
+	if id := strings.TrimSpace(chat.ID); id != "" {
+		params["chat_id"] = id
+	}
+	if name := strings.TrimSpace(chat.Name); name != "" {
+		params["name"] = name
+	}
+	return params
+}
+
+func (m *TUI) sendMessage(chat Chat, text string) tea.Cmd {
+	target := chatTargetParams(chat)
+	return func() tea.Msg {
+		first := make(map[string]any, len(target)+1)
+		for k, v := range target {
+			first[k] = v
+		}
+		first["text"] = text
 		var conf Confirmation
-		if err := CallOnce(m.ctx, m.state, "send",
-			map[string]any{"chat_index": chatIndex, "text": text}, &conf); err != nil {
-			return tuiSentMsg{er: err}
+		if err := CallOnce(m.ctx, m.state, "send", first, &conf); err != nil {
+			return tuiSentMsg{chat: &chat, er: err}
 		}
 		var ok map[string]bool
 		if err := CallOnce(m.ctx, m.state, "confirm",
 			map[string]any{"id": conf.ID, "approve": true}, &ok); err != nil {
-			return tuiSentMsg{er: err}
+			return tuiSentMsg{chat: &chat, er: err}
 		}
+		second := make(map[string]any, len(target)+2)
+		for k, v := range target {
+			second[k] = v
+		}
+		second["text"] = text
+		second["confirm_id"] = conf.ID
 		var sent Sent
-		if err := CallOnce(m.ctx, m.state, "send",
-			map[string]any{"chat_index": chatIndex, "text": text, "confirm_id": conf.ID}, &sent); err != nil {
-			return tuiSentMsg{er: err}
+		if err := CallOnce(m.ctx, m.state, "send", second, &sent); err != nil {
+			return tuiSentMsg{chat: &chat, er: err}
 		}
-		return tuiSentMsg{}
+		return tuiSentMsg{chat: &chat}
 	}
 }
 
@@ -222,8 +261,17 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearErr()
 		m.chats = msg.res.Chats
+		m.chatsRefreshing = false
+		m.syncActive()
 		m.msg = fmt.Sprintf("已加载 %d 个会话", len(m.chats))
 		m.clamp()
+		return m, nil
+	case tuiChatsRefreshMsg:
+		m.chatsRefreshing = false
+		if msg.er != nil {
+			return m, nil
+		}
+		m.applyChats(msg.res.Chats)
 		return m, nil
 	case tuiMessagesMsg:
 		m.loading = false
@@ -233,6 +281,9 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearErr()
 		m.active = msg.res.ChatIndex
+		m.activeID = msg.res.ChatID
+		m.activeName = msg.res.Chat
+		m.syncActive()
 		m.messages = msg.res.Messages
 		m.msgScroll = 0
 		m.imageLoading = false
@@ -284,7 +335,13 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearErr()
 		m.msg = "已发送"
-		return m, m.loadMessages(m.active)
+		if msg.chat != nil {
+			return m, m.loadMessages(*msg.chat)
+		}
+		if chat, ok := m.activeChat(); ok {
+			return m, m.loadMessages(chat)
+		}
+		return m, nil
 	case tuiActionMsg:
 		m.loading = false
 		if msg.er != nil {
@@ -304,7 +361,12 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.err = nil
 			}
 		}
-		return m, tea.Batch(m.refreshStatus(), tickTUI())
+		cmds := []tea.Cmd{m.refreshStatus(), tickTUI()}
+		if m.status.LoggedIn && !m.loading && !m.chatsRefreshing {
+			m.chatsRefreshing = true
+			cmds = append(cmds, m.refreshChatsQuiet())
+		}
+		return m, tea.Batch(cmds...)
 	case tea.MouseMsg:
 		return m.mouse(tea.MouseEvent(msg))
 	case tea.KeyMsg:
@@ -357,13 +419,11 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if text == "" {
 				return m, nil
 			}
-			target := m.active
-			if target < 0 {
-				if chat, ok := m.selectedChat(); ok {
-					target = chat.Index
-				}
+			target, ok := m.activeChat()
+			if !ok {
+				target, ok = m.selectedChat()
 			}
-			if target < 0 {
+			if !ok {
 				m.msg = "没有可发送的会话"
 				return m, nil
 			}
@@ -381,8 +441,8 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.loading = true
 		m.autoTried = true
-		if m.active >= 0 {
-			return m, tea.Batch(m.loadChats(), m.loadMessages(m.active))
+		if chat, ok := m.activeChat(); ok {
+			return m, tea.Batch(m.loadChats(), m.loadMessages(chat))
 		}
 		return m, m.loadChats()
 	case "l":
@@ -506,7 +566,7 @@ func (m *TUI) openChat(chat Chat) (tea.Model, tea.Cmd) {
 	m.input.Blur()
 	m.cursor = 0
 	for i, c := range m.chats {
-		if c.Index == chat.Index {
+		if sameChat(c, chat) {
 			m.cursor = i
 			break
 		}
@@ -517,7 +577,90 @@ func (m *TUI) openChat(chat Chat) (tea.Model, tea.Cmd) {
 	m.imageLoading = false
 	m.autoTried = true
 	m.loading = true
-	return m, m.loadMessages(chat.Index)
+	return m, m.loadMessages(chat)
+}
+
+func (m *TUI) applyChats(chats []Chat) {
+	prev, hadPrev := m.selectedChat()
+	m.chats = chats
+	if hadPrev {
+		visible := m.visibleChats()
+		found := false
+		for i := range visible {
+			if sameChat(visible[i], prev) {
+				m.cursor = i
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.clamp()
+		}
+	} else {
+		m.clamp()
+	}
+	m.syncActive()
+}
+
+func (m *TUI) syncActive() {
+	for i, c := range m.chats {
+		if (m.activeID != "" && c.ID == m.activeID) ||
+			(m.activeID == "" && m.activeName != "" && c.Name == m.activeName) {
+			m.active = i
+			m.activeID = c.ID
+			m.activeName = c.Name
+			return
+		}
+	}
+	if m.activeName != "" {
+		for i, c := range m.chats {
+			if c.Name == m.activeName {
+				m.active = i
+				m.activeID = c.ID
+				return
+			}
+		}
+	}
+}
+
+func (m *TUI) activeChat() (Chat, bool) {
+	if m.activeID != "" || m.activeName != "" {
+		for _, c := range m.chats {
+			if (m.activeID != "" && c.ID == m.activeID) ||
+				(m.activeID == "" && m.activeName != "" && c.Name == m.activeName) {
+				return c, true
+			}
+		}
+		if m.activeName != "" {
+			for _, c := range m.chats {
+				if c.Name == m.activeName {
+					return c, true
+				}
+			}
+			return Chat{Index: m.active, ID: m.activeID, Name: m.activeName}, true
+		}
+	}
+	if m.active >= 0 && m.active < len(m.chats) {
+		return m.chats[m.active], true
+	}
+	return Chat{}, false
+}
+
+func (m *TUI) activeChatName() string {
+	if c, ok := m.activeChat(); ok && c.Name != "" {
+		return c.Name
+	}
+	return m.activeName
+}
+
+func (m *TUI) isActiveChat(c Chat) bool {
+	if m.activeID != "" && c.ID != "" {
+		return c.ID == m.activeID
+	}
+	if m.activeName != "" {
+		return c.Name == m.activeName
+	}
+	return c.Index == m.active
 }
 
 // layoutMetrics returns the pane body height, the number of content rows above
@@ -646,6 +789,7 @@ var (
 	styleSelfSender = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42"))
 	styleDim        = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
 	styleErr        = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	styleUnread     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("196"))
 )
 
 func (m *TUI) View() string {
@@ -692,8 +836,8 @@ func (m *TUI) View() string {
 	leftHeaderCell := padDisplay(stylePaneTitle.Render(clipDisplay(leftHeader, leftW)), leftW)
 	rightHeader := "消息"
 	switch {
-	case m.active >= 0 && m.active < len(m.chats):
-		rightHeader = "消息 · " + m.chats[m.active].Name
+	case m.activeChatName() != "":
+		rightHeader = "消息 · " + m.activeChatName()
 	case m.loading:
 		rightHeader = "消息 · 加载中…"
 	}
@@ -774,30 +918,57 @@ func (m *TUI) searchCell(width int) string {
 
 func (m *TUI) chatCell(c Chat, visibleIndex, width int) string {
 	prefix := "  "
+	selected := visibleIndex == m.cursor
+	active := m.isActiveChat(c)
 	switch {
-	case visibleIndex == m.cursor:
+	case selected:
 		prefix = "› "
-	case c.Index == m.active:
+	case active:
 		prefix = "• "
 	}
-	line := c.Name
+	badge := ""
 	if c.Unread > 0 {
-		line += fmt.Sprintf(" [%d]", c.Unread)
-	}
-	if c.Preview != "" {
-		if room := width - lipgloss.Width(prefix) - lipgloss.Width(line) - 2; room > 4 {
-			line += "  " + clipDisplay(c.Preview, room)
+		badge = fmt.Sprintf("[%d]", c.Unread)
+		if c.Unread > 99 {
+			badge = "[99+]"
 		}
 	}
-	raw := clipDisplay(prefix+line, width)
-	switch {
-	case visibleIndex == m.cursor:
-		return padDisplay(styleActive.Render(raw), width)
-	case c.Index == m.active:
-		return padDisplay(styleOpened.Render(raw), width)
-	default:
-		return padDisplay(raw, width)
+	nameRoom := width - lipgloss.Width(prefix)
+	if badge != "" {
+		nameRoom -= lipgloss.Width(badge) + 1
 	}
+	if nameRoom < 1 {
+		nameRoom = 1
+	}
+	name := clipDisplay(c.Name, nameRoom)
+	preview := ""
+	used := lipgloss.Width(prefix) + lipgloss.Width(name)
+	if badge != "" {
+		used += lipgloss.Width(badge) + 1
+	}
+	if c.Preview != "" {
+		if room := width - used - 2; room > 4 {
+			preview = clipDisplay(c.Preview, room)
+		}
+	}
+	var line string
+	switch {
+	case selected:
+		line = styleActive.Render(clipDisplay(prefix+name, width))
+	case active:
+		line = styleOpened.Render(clipDisplay(prefix+name, width))
+	case c.Unread > 0:
+		line = styleTitle.Render(clipDisplay(prefix+name, width))
+	default:
+		line = clipDisplay(prefix+name, width)
+	}
+	if badge != "" {
+		line += " " + styleUnread.Render(badge)
+	}
+	if preview != "" {
+		line += "  " + styleDim.Render(preview)
+	}
+	return padDisplay(line, width)
 }
 
 type tuiImageRef struct {
@@ -1027,9 +1198,6 @@ func (m *TUI) imageHitAt(x, y int) (tuiImageRef, bool) {
 	if !ok {
 		return tuiImageRef{}, false
 	}
-	if offset < hit.ButtonCol || offset >= hit.ButtonCol+hit.ButtonW {
-		return tuiImageRef{}, false
-	}
 	return hit.Ref, true
 }
 
@@ -1057,6 +1225,9 @@ func (m *TUI) loadImage(url string) tea.Cmd {
 	return func() tea.Msg {
 		var res ImageResult
 		err := CallOnce(m.ctx, m.state, "image", map[string]string{"url": url}, &res)
+		if err != nil && strings.Contains(err.Error(), `unknown method "image"`) {
+			err = fmt.Errorf("daemon 版本过旧，请退出 TUI 后重新运行 golder-feishu up")
+		}
 		return tuiImageMsg{url: url, res: res, er: err}
 	}
 }

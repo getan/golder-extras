@@ -87,11 +87,15 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			if err := daemon.DecodeParams(req, &p); err != nil {
 				return nil, err
 			}
-			res, err := svc.Messages(ctx, p.ChatIndex)
+			target := p.target()
+			if target.empty() {
+				return nil, fmt.Errorf("one of chat_id, name, or chat_index is required")
+			}
+			res, err := svc.Messages(ctx, target)
 			if err != nil {
-				logf("messages %d: %v", p.ChatIndex, err)
+				logf("messages %s: %v", target.label(), err)
 			} else {
-				logf("messages %d: %d", p.ChatIndex, len(res.Messages))
+				logf("messages %s: %d", target.label(), len(res.Messages))
 			}
 			return res, err
 		case "image":
@@ -115,19 +119,23 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			if text == "" {
 				return nil, fmt.Errorf("text is required")
 			}
+			target := p.target()
+			if target.empty() {
+				return nil, fmt.Errorf("one of chat_id, name, or chat_index is required")
+			}
 			if p.Direct {
-				sent, err := svc.Send(ctx, p.ChatIndex, text)
+				sent, err := svc.Send(ctx, target, text)
 				if err != nil {
 					logf("send: %v", err)
 					return nil, err
 				}
-				logf("send: chat #%d sent", p.ChatIndex)
+				logf("send: %s sent", target.label())
 				return sent, nil
 			}
-			target := daemon.TargetText(fmt.Sprintf("%d\n%s", p.ChatIndex, text))
+			confirmTarget := daemon.TargetText(target.key() + "\n" + text)
 			if p.ConfirmID == "" {
-				conf, err := confirm.Request("feishu_send", target,
-					fmt.Sprintf("send Feishu message to chat #%d:\n%s", p.ChatIndex, text))
+				conf, err := confirm.Request("feishu_send", confirmTarget,
+					fmt.Sprintf("send Feishu message to %s:\n%s", target.label(), text))
 				if err != nil {
 					return nil, err
 				}
@@ -137,15 +145,15 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			if !ok {
 				return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ConfirmID)
 			}
-			if approved.Kind != "feishu_send" || approved.Target != target {
+			if approved.Kind != "feishu_send" || approved.Target != confirmTarget {
 				return nil, fmt.Errorf("confirmation %s was for a different message", p.ConfirmID)
 			}
-			sent, err := svc.Send(ctx, p.ChatIndex, text)
+			sent, err := svc.Send(ctx, target, text)
 			if err != nil {
 				logf("send: %v", err)
 				return nil, err
 			}
-			logf("send: chat #%d sent", p.ChatIndex)
+			logf("send: %s sent", target.label())
 			return sent, nil
 		case "open":
 			var p struct {
@@ -183,7 +191,13 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 }
 
 type chatParams struct {
-	ChatIndex int `json:"chat_index"`
+	ChatIndex *int   `json:"chat_index,omitempty"`
+	ChatID    string `json:"chat_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+}
+
+func (p chatParams) target() chatTarget {
+	return chatTarget{Index: p.ChatIndex, ID: p.ChatID, Name: p.Name}
 }
 
 type imageParams struct {
@@ -191,10 +205,16 @@ type imageParams struct {
 }
 
 type sendParams struct {
-	ChatIndex int    `json:"chat_index"`
+	ChatIndex *int   `json:"chat_index,omitempty"`
+	ChatID    string `json:"chat_id,omitempty"`
+	Name      string `json:"name,omitempty"`
 	Text      string `json:"text"`
 	ConfirmID string `json:"confirm_id,omitempty"`
 	Direct    bool   `json:"direct,omitempty"`
+}
+
+func (p sendParams) target() chatTarget {
+	return chatTarget{Index: p.ChatIndex, ID: p.ChatID, Name: p.Name}
 }
 
 type confirmParams struct {
