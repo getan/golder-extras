@@ -93,6 +93,32 @@ func TestXChromePrivacyArgsDisableNonProxiedWebRTC(t *testing.T) {
 	}
 }
 
+func TestXChromeCandidatesPreferBrave(t *testing.T) {
+	defaults := xChromeDefaults()
+	if len(defaults) == 0 || defaults[0] != "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" {
+		t.Fatalf("X chrome defaults must start with Brave: %v", defaults)
+	}
+	braveIdx, chromiumIdx := -1, -1
+	for i, candidate := range defaults {
+		if strings.Contains(candidate, "Brave Browser") && braveIdx < 0 {
+			braveIdx = i
+		}
+		if strings.Contains(candidate, "Chromium.app") || candidate == "chromium" {
+			if chromiumIdx < 0 {
+				chromiumIdx = i
+			}
+		}
+	}
+	if braveIdx < 0 || chromiumIdx < 0 || braveIdx > chromiumIdx {
+		t.Fatalf("Brave must be preferred over Chromium: brave index=%d chromium index=%d", braveIdx, chromiumIdx)
+	}
+	t.Setenv("GOLDER_X_CHROME", "/custom/chrome")
+	candidates := xChromeCandidates()
+	if len(candidates) == 0 || candidates[0] != "/custom/chrome" {
+		t.Fatalf("GOLDER_X_CHROME override must stay first: %v", candidates)
+	}
+}
+
 func TestXBrowserCookieParams(t *testing.T) {
 	params := browserCookieParams([]BrowserCookie{
 		{Name: "auth_token", Value: "v1", Domain: ".x.com", Path: "", Expires: 1700000000, HTTPOnly: true, Secure: true, SameSite: "Lax"},

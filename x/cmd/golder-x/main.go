@@ -232,9 +232,11 @@ func login(ctx context.Context, state xcli.State, out io.Writer) error {
 				if err := os.MkdirAll(profileDir, 0o700); err != nil {
 					return nil, fmt.Errorf("create X login profile: %w", err)
 				}
+				chromePath, _ := xcli.ChromeBinary()
 				sess, err := browserpane.Open(ctx, browserpane.Options{
 					URL:        url,
 					Name:       "x-login",
+					Chrome:     chromePath,
 					Proxy:      xcli.ChromeProxy(),
 					ChromeArgs: xcli.ChromePrivacyArgs(),
 					ProfileDir: profileDir,

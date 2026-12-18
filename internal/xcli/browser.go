@@ -279,25 +279,38 @@ func resetChromeSession(profile string) {
 	_ = os.WriteFile(prefsPath, out, 0o600)
 }
 
-func findChrome() (string, error) {
-	var candidates []string
-	if custom := strings.TrimSpace(os.Getenv("GOLDER_X_CHROME")); custom != "" {
-		candidates = append(candidates, custom)
-	}
-	candidates = append(candidates,
+// ChromeBinary returns the Chromium-family browser binary X should launch.
+// X prefers Brave when installed; GOLDER_X_CHROME still overrides everything.
+func ChromeBinary() (string, error) {
+	return findChrome()
+}
+
+func xChromeDefaults() []string {
+	return []string{
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 		"/Applications/Chromium.app/Contents/MacOS/Chromium",
-		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"brave-browser",
+		"brave",
 		"google-chrome",
 		"google-chrome-stable",
 		"chromium",
 		"chromium-browser",
-		"brave-browser",
-		"brave",
 		"microsoft-edge",
-	)
-	for _, candidate := range candidates {
+	}
+}
+
+func xChromeCandidates() []string {
+	var candidates []string
+	if custom := strings.TrimSpace(os.Getenv("GOLDER_X_CHROME")); custom != "" {
+		candidates = append(candidates, custom)
+	}
+	return append(candidates, xChromeDefaults()...)
+}
+
+func findChrome() (string, error) {
+	for _, candidate := range xChromeCandidates() {
 		if strings.ContainsRune(candidate, os.PathSeparator) {
 			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 				return candidate, nil
@@ -308,7 +321,7 @@ func findChrome() (string, error) {
 			return path, nil
 		}
 	}
-	return "", errors.New("Google Chrome or Chromium not found (install one or set GOLDER_X_CHROME)")
+	return "", errors.New("Brave, Google Chrome, or Chromium not found (install one or set GOLDER_X_CHROME)")
 }
 
 func readDevToolsPort(profile string) (int, string, error) {
