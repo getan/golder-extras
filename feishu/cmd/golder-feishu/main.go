@@ -517,5 +517,6 @@ The tenant messenger URL is never hard-coded: pass it once with
 'golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/' (saved
 0600 in the state directory) or set GOLDER_FEISHU_URL.
 GOLDER_FEISHU_CHROME overrides the browser binary. TUI: j/k conversations,
-enter open, i input (always-visible composer), r refresh, l login, q exits.`)
+/ search, enter open, i input (always-visible composer), r refresh, l login, q exits.
+Mouse: click conversations or the input box; wheel scrolls chats/messages.`)
 }

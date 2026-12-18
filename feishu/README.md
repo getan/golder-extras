@@ -26,6 +26,8 @@ The tenant messenger URL is never hard-coded: pass it once with `-url` (saved
 - `j` / `k` move through the visible conversation list
 - `enter` open the selected conversation and load its visible messages
 - `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
+- mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane shows a proportional scrollbar and percentage and opens at the latest message
+- `/` or `Ctrl+F` focus the conversation search box at the top of the left list (type to filter loaded conversations, Enter opens, Esc clears)
 - `r` refresh chats and messages
 - `l` reopen the Feishu login page
 - `q` exit and stop the daemon and its browser

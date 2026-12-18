@@ -31,6 +31,9 @@ type TUI struct {
 	autoTried     bool
 	composing     bool
 	input         textinput.Model
+	searching     bool
+	search        textinput.Model
+	msgScroll     int
 	err           error
 	errTicks      int
 	msg           string
@@ -65,7 +68,7 @@ type tuiTickMsg time.Time
 // RunTUI starts the full-screen client.
 func RunTUI(ctx context.Context, state State) error {
 	m := newTUI(ctx, state)
-	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	return err
 }
 
@@ -74,7 +77,12 @@ func newTUI(ctx context.Context, state State) *TUI {
 	ti.Placeholder = "输入飞书消息…"
 	ti.CharLimit = 2000
 	ti.Prompt = "✎ "
-	return &TUI{ctx: ctx, state: state, active: -1, input: ti}
+	si := textinput.New()
+	si.Placeholder = "搜索会话…"
+	si.CharLimit = 100
+	si.Prompt = "搜索 "
+	si.Width = 16
+	return &TUI{ctx: ctx, state: state, active: -1, input: ti, search: si}
 }
 
 func (m *TUI) Init() tea.Cmd {
@@ -163,6 +171,8 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.input.Width = maxInt(m.width-30, 8)
+		leftW, _ := paneWidths(m.width)
+		m.search.Width = maxInt(leftW-6, 4)
 		return m, nil
 	case tuiStatusMsg:
 		m.status = msg.st
@@ -195,6 +205,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clearErr()
 		m.active = msg.res.ChatIndex
 		m.messages = msg.res.Messages
+		m.msgScroll = 0
 		m.msg = fmt.Sprintf("%s · %d 条消息", msg.res.Chat, len(m.messages))
 		return m, nil
 	case tuiSentMsg:
@@ -225,6 +236,8 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, tea.Batch(m.refreshStatus(), tickTUI())
+	case tea.MouseMsg:
+		return m.mouse(tea.MouseEvent(msg))
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -232,6 +245,36 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.searching {
+		switch msg.String() {
+		case "esc", "ctrl+c":
+			m.clearSearch()
+			m.cursor = 0
+			m.clamp()
+			return m, nil
+		case "enter":
+			if chat, ok := m.selectedChat(); ok {
+				return m.openChat(chat)
+			}
+			return m, nil
+		case "up":
+			m.cursor--
+			m.clamp()
+			return m, nil
+		case "down":
+			m.cursor++
+			m.clamp()
+			return m, nil
+		}
+		before := m.search.Value()
+		var cmd tea.Cmd
+		m.search, cmd = m.search.Update(msg)
+		if m.search.Value() != before {
+			m.cursor = 0
+			m.clamp()
+		}
+		return m, cmd
+	}
 	if m.composing {
 		switch msg.String() {
 		case "esc":
@@ -247,9 +290,11 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			target := m.active
 			if target < 0 {
-				target = m.cursor
+				if chat, ok := m.selectedChat(); ok {
+					target = chat.Index
+				}
 			}
-			if len(m.chats) == 0 {
+			if target < 0 {
 				m.msg = "没有可发送的会话"
 				return m, nil
 			}
@@ -274,6 +319,14 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "l":
 		m.loading = true
 		return m, m.login()
+	case "/", "ctrl+f", "ctrl+k":
+		m.composing = false
+		m.input.Blur()
+		m.search.Reset()
+		m.searching = true
+		m.cursor = 0
+		m.clamp()
+		return m, m.search.Focus()
 	case "j", "down":
 		m.cursor++
 		m.clamp()
@@ -283,14 +336,12 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "g":
 		m.cursor = 0
 	case "G":
-		m.cursor = len(m.chats) - 1
+		m.cursor = len(m.visibleChats()) - 1
 		m.clamp()
 	case "enter":
-		if len(m.chats) == 0 {
-			return m, nil
+		if chat, ok := m.selectedChat(); ok {
+			return m.openChat(chat)
 		}
-		m.loading = true
-		return m, m.loadMessages(m.cursor)
 	case "i":
 		if len(m.chats) == 0 {
 			m.msg = "没有可发送的会话"
@@ -304,7 +355,7 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *TUI) clamp() {
-	n := len(m.chats)
+	n := len(m.visibleChats())
 	if n == 0 {
 		m.cursor = 0
 		return
@@ -314,6 +365,173 @@ func (m *TUI) clamp() {
 	}
 	if m.cursor >= n {
 		m.cursor = n - 1
+	}
+}
+
+func (m *TUI) searchQuery() string {
+	return strings.TrimSpace(m.search.Value())
+}
+
+func (m *TUI) visibleChats() []Chat {
+	q := strings.ToLower(m.searchQuery())
+	if q == "" {
+		return m.chats
+	}
+	out := make([]Chat, 0, len(m.chats))
+	for _, c := range m.chats {
+		if strings.Contains(strings.ToLower(c.Name), q) ||
+			strings.Contains(strings.ToLower(c.Preview), q) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (m *TUI) selectedChat() (Chat, bool) {
+	chats := m.visibleChats()
+	if len(chats) == 0 {
+		return Chat{}, false
+	}
+	i := m.cursor
+	if i < 0 || i >= len(chats) {
+		i = 0
+	}
+	return chats[i], true
+}
+
+func (m *TUI) clearSearch() {
+	m.searching = false
+	m.search.Reset()
+	m.search.Blur()
+}
+
+func (m *TUI) openChat(chat Chat) (tea.Model, tea.Cmd) {
+	m.clearSearch()
+	m.composing = false
+	m.input.Blur()
+	m.cursor = 0
+	for i, c := range m.chats {
+		if c.Index == chat.Index {
+			m.cursor = i
+			break
+		}
+	}
+	m.clamp()
+	m.msgScroll = 0
+	m.autoTried = true
+	m.loading = true
+	return m, m.loadMessages(chat.Index)
+}
+
+// layoutMetrics returns the pane body height, the number of content rows above
+// the composer, the absolute composer top row, and the pane widths.
+func (m *TUI) layoutMetrics() (bodyH, contentH, composerTop, leftW, rightW int) {
+	bodyH = maxInt(m.height-2-composerHeight, 1)
+	contentH = bodyH - 1
+	if contentH < 0 {
+		contentH = 0
+	}
+	composerTop = 1 + bodyH
+	leftW, rightW = paneWidths(m.width)
+	return
+}
+
+func (m *TUI) chatListStart(chatRows int) int {
+	n := len(m.visibleChats())
+	if n == 0 || chatRows <= 0 || m.cursor < chatRows {
+		return 0
+	}
+	return m.cursor - chatRows + 1
+}
+
+func (m *TUI) mouse(ev tea.MouseEvent) (tea.Model, tea.Cmd) {
+	_, contentH, composerTop, leftW, _ := m.layoutMetrics()
+	chatRows := maxInt(contentH-1, 0)
+	if ev.IsWheel() {
+		switch ev.Button {
+		case tea.MouseButtonWheelUp:
+			m.handleWheel(ev.X, ev.Y, -1)
+		case tea.MouseButtonWheelDown:
+			m.handleWheel(ev.X, ev.Y, 1)
+		}
+		return m, nil
+	}
+	if ev.Action != tea.MouseActionPress || ev.Button != tea.MouseButtonLeft {
+		return m, nil
+	}
+	inComposer := ev.Y >= composerTop && ev.Y < composerTop+composerHeight
+	if inComposer {
+		if m.searching {
+			m.clearSearch()
+			m.clamp()
+		}
+		if len(m.chats) == 0 {
+			m.msg = "没有可发送的会话"
+			return m, nil
+		}
+		m.composing = true
+		return m, m.input.Focus()
+	}
+	if contentH > 0 && ev.Y == 2 && ev.X >= 0 && ev.X < leftW {
+		m.composing = false
+		m.input.Blur()
+		m.searching = true
+		return m, m.search.Focus()
+	}
+	inChatRows := chatRows > 0 && ev.Y >= 3 && ev.Y < composerTop
+	if inChatRows && ev.X >= 0 && ev.X < leftW {
+		row := ev.Y - 3
+		visible := m.visibleChats()
+		idx := m.chatListStart(chatRows) + row
+		if row >= 0 && row < chatRows && idx >= 0 && idx < len(visible) {
+			return m.openChat(visible[idx])
+		}
+	}
+	if m.searching {
+		m.clearSearch()
+		m.cursor = 0
+		m.clamp()
+	}
+	if m.composing {
+		m.composing = false
+		m.input.Blur()
+	}
+	return m, nil
+}
+
+// handleWheel scrolls the conversation list when the pointer is over the left
+// pane and the message view when it is over the right pane. dir is -1 for wheel
+// up and +1 for wheel down.
+func (m *TUI) handleWheel(x, y, dir int) {
+	_, contentH, composerTop, leftW, _ := m.layoutMetrics()
+	if contentH <= 0 || y < 2 || y >= composerTop {
+		return
+	}
+	if x >= 0 && x < leftW {
+		if y < 3 {
+			return // search row
+		}
+		m.cursor += dir
+		m.clamp()
+		return
+	}
+	if x > leftW {
+		m.scrollMessages(-dir * 3)
+	}
+}
+
+func (m *TUI) scrollMessages(delta int) {
+	_, contentH, _, _, rightW := m.layoutMetrics()
+	if contentH <= 0 || len(m.messages) == 0 {
+		return
+	}
+	maxUp := maxInt(len(m.messageLines(m.messageContentWidth(rightW)))-contentH, 0)
+	m.msgScroll += delta
+	if m.msgScroll < 0 {
+		m.msgScroll = 0
+	}
+	if m.msgScroll > maxUp {
+		m.msgScroll = maxUp
 	}
 }
 
@@ -348,7 +566,7 @@ func (m *TUI) View() string {
 	if len(m.chats) > 0 {
 		headStyled += styleDim.Render(fmt.Sprintf(" · %d 个会话", len(m.chats)))
 	}
-	hint := "j/k 选择 · Enter 打开 · i 输入 · r 刷新 · l 登录 · q 退出"
+	hint := "j/k 选择 · / 搜索 · Enter 打开 · i 输入 · r 刷新 · l 登录 · q 退出"
 	if lipgloss.Width(headStyled)+2+lipgloss.Width(hint) <= m.width {
 		pad := m.width - lipgloss.Width(headStyled) - lipgloss.Width(hint)
 		b.WriteString(headStyled + strings.Repeat(" ", maxInt(pad, 2)) + styleDim.Render(hint) + "\n")
@@ -356,13 +574,18 @@ func (m *TUI) View() string {
 		b.WriteString(clipDisplay(head, m.width) + "\n")
 	}
 
-	bodyH := maxInt(m.height-2-composerHeight, 1)
-	leftW, rightW := paneWidths(m.width)
+	bodyH, contentH, _, leftW, rightW := m.layoutMetrics()
 	bodyRows := make([]string, 0, bodyH)
+	visible := m.visibleChats()
+	msgCells, msgInfo := m.messagePane(rightW, contentH)
 
 	leftHeader := "会话"
 	if len(m.chats) > 0 {
-		leftHeader = fmt.Sprintf("会话 · %d", len(m.chats))
+		if m.searchQuery() != "" {
+			leftHeader = fmt.Sprintf("会话 · %d/%d", len(visible), len(m.chats))
+		} else {
+			leftHeader = fmt.Sprintf("会话 · %d", len(m.chats))
+		}
 	}
 	leftHeaderCell := padDisplay(stylePaneTitle.Render(clipDisplay(leftHeader, leftW)), leftW)
 	rightHeader := "消息"
@@ -372,56 +595,43 @@ func (m *TUI) View() string {
 	case m.loading:
 		rightHeader = "消息 · 加载中…"
 	}
+	if msgInfo.maxUp > 0 {
+		rightHeader += fmt.Sprintf(" · %d%%", msgInfo.percent())
+	}
 	rightHeaderCell := padDisplay(stylePaneTitle.Render(clipDisplay(rightHeader, rightW)), rightW)
 	bodyRows = append(bodyRows, leftHeaderCell+styleDim.Render("│")+rightHeaderCell)
 
-	contentH := bodyH - 1
-	if contentH < 0 {
-		contentH = 0
-	}
-
-	var msgLines []string
-	switch {
-	case len(m.messages) > 0:
-		msgLines = m.messageLines(rightW)
-	case m.loading:
-		msgLines = []string{styleDim.Render(clipDisplay("  正在加载消息…", rightW))}
-	default:
-		msgLines = []string{styleDim.Render(clipDisplay("  选择左侧会话，按 Enter 查看消息", rightW))}
-	}
-	if len(msgLines) > contentH {
-		msgLines = msgLines[len(msgLines)-contentH:]
-	}
-
-	listStart := 0
-	if len(m.chats) > 0 && contentH > 0 && m.cursor >= contentH {
-		listStart = m.cursor - contentH + 1
-	}
+	chatRows := maxInt(contentH-1, 0)
+	listStart := m.chatListStart(chatRows)
 	for r := 0; r < contentH; r++ {
 		var leftCell string
-		i := listStart + r
-		switch {
-		case len(m.chats) == 0:
-			if r == 0 {
-				text := "  暂无会话"
-				if m.loading {
-					text = "  正在加载会话…"
+		if r == 0 {
+			leftCell = m.searchCell(leftW)
+		} else {
+			row := r - 1
+			i := listStart + row
+			switch {
+			case len(visible) == 0:
+				if row == 0 {
+					text := "  暂无会话"
+					switch {
+					case m.searchQuery() != "":
+						text = "  没有匹配的会话"
+					case m.loading:
+						text = "  正在加载会话…"
+					}
+					leftCell = padDisplay(styleDim.Render(clipDisplay(text, leftW)), leftW)
+				} else {
+					leftCell = strings.Repeat(" ", leftW)
 				}
-				leftCell = padDisplay(styleDim.Render(clipDisplay(text, leftW)), leftW)
-			} else {
+			case i >= len(visible):
 				leftCell = strings.Repeat(" ", leftW)
+			default:
+				leftCell = m.chatCell(visible[i], i, leftW)
 			}
-		case i >= len(m.chats):
-			leftCell = strings.Repeat(" ", leftW)
-		default:
-			leftCell = m.chatCell(i, leftW)
 		}
 
-		rightCell := strings.Repeat(" ", rightW)
-		if r < len(msgLines) && msgLines[r] != "" {
-			rightCell = padDisplay(msgLines[r], rightW)
-		}
-		bodyRows = append(bodyRows, leftCell+styleDim.Render("│")+rightCell)
+		bodyRows = append(bodyRows, leftCell+styleDim.Render("│")+msgCells[r])
 	}
 	for _, row := range bodyRows {
 		b.WriteString(row + "\n")
@@ -433,13 +643,32 @@ func (m *TUI) View() string {
 	return padToHeight(b.String(), m.height)
 }
 
-func (m *TUI) chatCell(i, width int) string {
-	c := m.chats[i]
+func (m *TUI) searchCell(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if m.searching {
+		view := m.search.View()
+		if lipgloss.Width(view) > width {
+			view = clipDisplay("搜索 "+m.search.Value(), width)
+		}
+		return padDisplay(view, width)
+	}
+	label := " 搜索会话…"
+	hint := "/"
+	if lipgloss.Width(label)+lipgloss.Width(hint)+1 <= width {
+		gap := width - lipgloss.Width(label) - lipgloss.Width(hint)
+		return styleDim.Render(label + strings.Repeat(" ", maxInt(gap, 1)) + hint)
+	}
+	return padDisplay(styleDim.Render(clipDisplay(label, width)), width)
+}
+
+func (m *TUI) chatCell(c Chat, visibleIndex, width int) string {
 	prefix := "  "
 	switch {
-	case i == m.cursor:
+	case visibleIndex == m.cursor:
 		prefix = "› "
-	case i == m.active:
+	case c.Index == m.active:
 		prefix = "• "
 	}
 	line := c.Name
@@ -453,9 +682,9 @@ func (m *TUI) chatCell(i, width int) string {
 	}
 	raw := clipDisplay(prefix+line, width)
 	switch {
-	case i == m.cursor:
+	case visibleIndex == m.cursor:
 		return padDisplay(styleActive.Render(raw), width)
-	case i == m.active:
+	case c.Index == m.active:
 		return padDisplay(styleOpened.Render(raw), width)
 	default:
 		return padDisplay(raw, width)
@@ -490,6 +719,108 @@ func (m *TUI) messageLines(width int) []string {
 		}
 	}
 	return lines
+}
+
+type messageScrollInfo struct {
+	maxUp int
+	up    int
+}
+
+func (i messageScrollInfo) percent() int {
+	if i.maxUp <= 0 {
+		return 100
+	}
+	pct := 100 - (i.up*100)/i.maxUp
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+// messageContentWidth reserves the last column of the right pane for a
+// scrollbar when the pane is wide enough.
+func (m *TUI) messageContentWidth(rightW int) int {
+	if rightW >= 8 {
+		return rightW - 1
+	}
+	return maxInt(rightW, 1)
+}
+
+func (m *TUI) allMessageLines(rightW int) []string {
+	width := m.messageContentWidth(rightW)
+	switch {
+	case len(m.messages) > 0:
+		return m.messageLines(width)
+	case m.loading:
+		return []string{styleDim.Render(clipDisplay("  正在加载消息…", width))}
+	default:
+		return []string{styleDim.Render(clipDisplay("  选择左侧会话，按 Enter 查看消息", width))}
+	}
+}
+
+func (m *TUI) messagePane(rightW, contentH int) ([]string, messageScrollInfo) {
+	cells := make([]string, maxInt(contentH, 0))
+	if contentH <= 0 {
+		return cells, messageScrollInfo{}
+	}
+	lines := m.allMessageLines(rightW)
+	maxUp := maxInt(len(lines)-contentH, 0)
+	up := m.msgScroll
+	if up < 0 {
+		up = 0
+	}
+	if up > maxUp {
+		up = maxUp
+	}
+	start := len(lines) - up - contentH
+	if start < 0 {
+		start = 0
+	}
+	if start > len(lines) {
+		start = len(lines)
+	}
+	contentW := m.messageContentWidth(rightW)
+	barW := rightW - contentW
+
+	thumbTop, thumbH := 0, 0
+	if barW > 0 && maxUp > 0 {
+		thumbH = (contentH * contentH) / len(lines)
+		if thumbH < 1 {
+			thumbH = 1
+		}
+		if thumbH > contentH {
+			thumbH = contentH
+		}
+		span := contentH - thumbH
+		if span > 0 {
+			thumbTop = (start*span + maxUp/2) / maxUp
+		}
+	}
+	for r := 0; r < contentH; r++ {
+		line := ""
+		if idx := start + r; idx >= 0 && idx < len(lines) {
+			line = lines[idx]
+		}
+		cell := padDisplay(line, contentW)
+		if barW > 0 {
+			glyph := " "
+			style := styleDim
+			if maxUp > 0 {
+				if r >= thumbTop && r < thumbTop+thumbH {
+					glyph = "█"
+					style = styleOpened
+				} else {
+					glyph = "│"
+				}
+			}
+			cell += style.Render(glyph)
+		}
+		cells[r] = cell
+	}
+	return cells, messageScrollInfo{maxUp: maxUp, up: up}
 }
 
 func (m *TUI) composerBox() []string {

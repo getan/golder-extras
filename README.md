@@ -268,7 +268,13 @@ from the page DOM and sends messages by typing into the composer and pressing
 Enter, so the web client's own session and protocol do the work. `j`/`k` move
 conversations, `enter` opens one, `i` focuses the always-visible message input
 box (Enter sends, Esc cancels), `r` refreshes, `l` reopens the login page, `q`
-exits.
+exits. Mouse clicks open conversations and focus the input box; the wheel
+scrolls conversations or messages (hold Shift to select terminal text).
+Press `/` or `Ctrl+F` to focus the conversation search box above the list;
+typing filters the loaded conversations, Enter opens the selection, and Esc
+clears it. Opening a conversation shows the latest messages; the message pane
+has a proportional scrollbar and percentage when the history is taller than
+the pane.
 The tenant messenger URL is required and never hard-coded: pass it once with
 `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` (saved
 0600 in the state directory) or set `GOLDER_FEISHU_URL`. `GOLDER_FEISHU_CHROME`
