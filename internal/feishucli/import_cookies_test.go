@@ -243,9 +243,14 @@ type fakeCDP struct {
 func startFakeCDP(t *testing.T) (*fakeCDP, string) {
 	t.Helper()
 	f := &fakeCDP{}
-	socket := filepath.Join(t.TempDir(), "cdp.sock")
+	dir, err := os.MkdirTemp("", "gfs-cdp-")
+	if err != nil {
+		t.Fatalf("create fake CDP temp dir: %v", err)
+	}
+	socket := filepath.Join(dir, "cdp.sock")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("listen fake CDP socket: %v", err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(f.serve)}
@@ -253,6 +258,7 @@ func startFakeCDP(t *testing.T) (*fakeCDP, string) {
 	t.Cleanup(func() {
 		_ = srv.Close()
 		_ = ln.Close()
+		_ = os.RemoveAll(dir)
 	})
 	return f, socket
 }

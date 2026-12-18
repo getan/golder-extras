@@ -249,7 +249,7 @@ func (s *Service) Image(ctx context.Context, rawURL string) (ImageResult, error)
 			return res, nil
 		}
 	}
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return ImageResult{}, err
 	}

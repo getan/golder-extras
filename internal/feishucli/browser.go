@@ -418,6 +418,8 @@ func (b *Browser) ensurePage(ctx context.Context) error {
 		if _, err := b.ws.send(ctx, "Runtime.evaluate",
 			map[string]any{"expression": "1", "returnByValue": true}, b.sessionID); err == nil {
 			return nil
+		} else if isConnectionError(err) {
+			return err
 		}
 		b.sessionID, b.targetID = "", ""
 	}
@@ -871,9 +873,33 @@ func (b *Browser) Close() error {
 
 // --- minimal CDP over websocket ---
 
+const cdpWriteTimeout = 5 * time.Second
+
+var errCDPConnectionClosed = errors.New("CDP connection closed")
+
+func wrapCDPConnectionError(err error) error {
+	if err == nil {
+		return errCDPConnectionClosed
+	}
+	if errors.Is(err, errCDPConnectionClosed) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errCDPConnectionClosed, err)
+}
+
+func cdpWriteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "failed to write msg") {
+		return err
+	}
+	return fmt.Errorf("failed to write msg: %w", err)
+}
+
 type cdpConn struct {
-	conn    *websocket.Conn
-	writeMu sync.Mutex
+	conn     *websocket.Conn
+	writeSem chan struct{}
 
 	mu      sync.Mutex
 	nextID  int64
@@ -904,9 +930,10 @@ func dialCDP(ctx context.Context, target string) (*cdpConn, error) {
 func newCDPConn(conn *websocket.Conn) *cdpConn {
 	conn.SetReadLimit(64 << 20)
 	c := &cdpConn{
-		conn:    conn,
-		pending: make(map[int64]chan cdpReply),
-		closed:  make(chan struct{}),
+		conn:     conn,
+		writeSem: make(chan struct{}, 1),
+		pending:  make(map[int64]chan cdpReply),
+		closed:   make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
@@ -916,7 +943,7 @@ func (c *cdpConn) readLoop() {
 	for {
 		_, data, err := c.conn.Read(context.Background())
 		if err != nil {
-			c.shutdown(fmt.Errorf("CDP connection closed: %w", err))
+			c.shutdown(err)
 			return
 		}
 		var msg struct {
@@ -945,6 +972,7 @@ func (c *cdpConn) readLoop() {
 
 func (c *cdpConn) shutdown(err error) {
 	c.once.Do(func() {
+		err = wrapCDPConnectionError(err)
 		c.mu.Lock()
 		c.err = err
 		pending := c.pending
@@ -957,6 +985,9 @@ func (c *cdpConn) shutdown(err error) {
 			default:
 			}
 		}
+		if c.conn != nil {
+			_ = c.conn.CloseNow()
+		}
 	})
 }
 
@@ -966,8 +997,37 @@ func (c *cdpConn) drop(id int64) {
 	c.mu.Unlock()
 }
 
+func (c *cdpConn) acquireWrite(ctx context.Context) error {
+	select {
+	case c.writeSem <- struct{}{}:
+		return nil
+	default:
+	}
+	select {
+	case c.writeSem <- struct{}{}:
+		return nil
+	case <-c.closed:
+		c.mu.Lock()
+		err := c.err
+		c.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		return errCDPConnectionClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *cdpConn) releaseWrite() {
+	<-c.writeSem
+}
+
 func (c *cdpConn) send(ctx context.Context, method string, params any, sessionID string) (json.RawMessage, error) {
 	c.mu.Lock()
+	if c.writeSem == nil {
+		c.writeSem = make(chan struct{}, 1)
+	}
 	if c.err != nil {
 		err := c.err
 		c.mu.Unlock()
@@ -979,6 +1039,10 @@ func (c *cdpConn) send(ctx context.Context, method string, params any, sessionID
 	c.pending[id] = ch
 	c.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		c.drop(id)
+		return nil, err
+	}
 	msg := struct {
 		ID        int64  `json:"id"`
 		Method    string `json:"method"`
@@ -990,13 +1054,24 @@ func (c *cdpConn) send(ctx context.Context, method string, params any, sessionID
 		c.drop(id)
 		return nil, err
 	}
-	c.writeMu.Lock()
-	writeErr := c.conn.Write(ctx, websocket.MessageText, b)
-	c.writeMu.Unlock()
+	writeCtx, cancel := context.WithTimeout(ctx, cdpWriteTimeout)
+	defer cancel()
+	if err := c.acquireWrite(writeCtx); err != nil {
+		c.drop(id)
+		if errors.Is(err, errCDPConnectionClosed) {
+			return nil, err
+		}
+		writeErr := fmt.Errorf("failed to write msg: failed to acquire lock: %w", err)
+		c.shutdown(writeErr)
+		return nil, wrapCDPConnectionError(writeErr)
+	}
+	writeErr := c.conn.Write(writeCtx, websocket.MessageText, b)
+	c.releaseWrite()
 	if writeErr != nil {
 		c.drop(id)
+		writeErr = cdpWriteError(writeErr)
 		c.shutdown(writeErr)
-		return nil, writeErr
+		return nil, wrapCDPConnectionError(writeErr)
 	}
 	select {
 	case <-ctx.Done():
@@ -1024,5 +1099,5 @@ func (c *cdpConn) call(ctx context.Context, sessionID, method string, params, ou
 }
 
 func (c *cdpConn) close() {
-	_ = c.conn.Close(websocket.StatusNormalClosure, "")
+	c.shutdown(errCDPConnectionClosed)
 }

@@ -65,6 +65,9 @@ func (s *Service) Status(ctx context.Context) Status {
 	defer cancel()
 	logged, err := s.browser.LoggedIn(cctx)
 	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
 		st.BrowserErr = err.Error()
 		st.Message = "browser connection error"
 		return st
@@ -87,7 +90,7 @@ func (s *Service) Prepare(ctx context.Context) (Status, error) {
 	if _, err := requireMessengerURL(s.state); err != nil {
 		return s.Status(ctx), err
 	}
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return s.Status(ctx), err
 	}
@@ -127,6 +130,37 @@ func (s *Service) ensureBrowser(ctx context.Context) (*Browser, error) {
 	}
 	s.browser = b
 	s.browserErr = ""
+	return b, nil
+}
+
+// ensureBrowserPage ensures a browser and a usable CDP page target. If page
+// setup fails with a connection error, the broken browser is dropped and a
+// fresh one is retried once so a stuck CDP WebSocket can self-heal.
+func (s *Service) ensureBrowserPage(ctx context.Context) (*Browser, error) {
+	return s.ensureBrowserPageWith(ctx, s.ensureBrowser)
+}
+
+func (s *Service) ensureBrowserPageWith(ctx context.Context, ensure func(context.Context) (*Browser, error)) (*Browser, error) {
+	b, err := ensure(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.ensurePage(ctx); err == nil {
+		return b, nil
+	} else if !isConnectionError(err) {
+		return nil, err
+	}
+	s.dropBrowser()
+	b, err = ensure(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.ensurePage(ctx); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -249,7 +283,7 @@ func (s *Service) requireMessengerAndLogin(ctx context.Context, b *Browser) erro
 
 // Chats reads the visible conversation list from the messenger page.
 func (s *Service) Chats(ctx context.Context) (ChatListResult, error) {
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return ChatListResult{}, err
 	}
@@ -283,7 +317,7 @@ func (s *Service) MessagesLimit(ctx context.Context, target chatTarget, limit in
 	if _, err := normalizeMessagesLimit(limit); err != nil {
 		return MessagesResult{}, err
 	}
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return MessagesResult{}, err
 	}
@@ -350,7 +384,7 @@ func (s *Service) MessagesLatest(ctx context.Context, target chatTarget) (Messag
 		return MessagesResult{}, fmt.Errorf("one of chat_id, name, or chat_index is required")
 	}
 	s.messagePager = nil
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return MessagesResult{}, err
 	}
@@ -415,7 +449,7 @@ func (s *Service) MessagesOlder(ctx context.Context, target chatTarget) (Message
 		base.FetchedAt = time.Now()
 		return base, nil
 	}
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return MessagesResult{}, err
 	}
@@ -457,7 +491,7 @@ func (s *Service) Send(ctx context.Context, target chatTarget, text string) (Sen
 	if target.empty() {
 		return Sent{}, fmt.Errorf("one of chat_id, name, or chat_index is required")
 	}
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return Sent{}, err
 	}
@@ -491,7 +525,7 @@ func (s *Service) Login(ctx context.Context) (Status, error) {
 	if _, err := requireMessengerURL(s.state); err != nil {
 		return s.Status(ctx), err
 	}
-	b, err := s.ensureBrowserHeaded(ctx)
+	b, err := s.ensureBrowserPageWith(ctx, s.ensureBrowserHeaded)
 	if err != nil {
 		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
 	}
@@ -513,7 +547,7 @@ func (s *Service) ImportCookies(ctx context.Context, cookies []BrowserCookie) (S
 	if len(cookies) == 0 {
 		return s.Status(ctx), fmt.Errorf("no cookies to import")
 	}
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
 	}
@@ -543,7 +577,7 @@ func (s *Service) ImportCookies(ctx context.Context, cookies []BrowserCookie) (S
 
 // Open navigates the tab to another Feishu page.
 func (s *Service) Open(ctx context.Context, target string) (Status, error) {
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return Status{}, err
 	}
@@ -558,7 +592,7 @@ func (s *Service) Open(ctx context.Context, target string) (Status, error) {
 
 // Dump saves the current page HTML for selector tuning.
 func (s *Service) Dump(ctx context.Context, path string) (string, error) {
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserPage(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -581,8 +615,22 @@ func isConnectionError(err error) bool {
 	if err == nil {
 		return false
 	}
-	text := err.Error()
-	return strings.Contains(text, "CDP connection closed") ||
-		strings.Contains(text, "browser is not running") ||
-		strings.Contains(text, "connect to Chrome CDP")
+	if errors.Is(err, errCDPConnectionClosed) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"cdp connection closed",
+		"browser is not running",
+		"connect to chrome cdp",
+		"failed to write msg",
+		"failed to acquire lock",
+		"use of closed network connection",
+		"websocket: close",
+	} {
+		if strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
 }
