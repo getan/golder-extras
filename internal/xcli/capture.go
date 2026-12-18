@@ -43,6 +43,14 @@ drain:
 		return nil, err
 	}
 	collector := &timelineCollector{posts: make(map[string]Post), limit: limit}
+	capture := &timelineCapture{
+		collector: collector,
+		pending:   make(map[string]struct{}),
+		fetchBody: func(ctx context.Context, requestID string) (json.RawMessage, error) {
+			return b.ws.send(ctx, "Network.getResponseBody",
+				map[string]any{"requestId": requestID}, b.sessionID)
+		},
+	}
 	deadline := time.Now().Add(timelineTimeout)
 	lastScroll := time.Time{}
 	for time.Now().Before(deadline) {
@@ -51,15 +59,24 @@ drain:
 		}
 		select {
 		case ev := <-b.ws.events:
-			if ev.SessionID != b.sessionID || ev.Method != "Network.responseReceived" {
-				continue
-			}
-			b.collectTimelineResponse(ctx, ev.Params, collector)
+			capture.handleEvent(ctx, ev, b.sessionID)
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
 		if time.Since(lastScroll) > 1200*time.Millisecond {
 			_ = b.scroll(ctx)
 			lastScroll = time.Now()
+		}
+	}
+	// If a response finished while its final event was still queued, make one
+	// best-effort read before reporting that nothing was captured.
+	if collector.count() == 0 {
+		for requestID := range capture.pending {
+			capture.readBody(ctx, requestID)
+			if collector.count() > 0 {
+				break
+			}
 		}
 	}
 	posts := collector.list()
@@ -72,26 +89,82 @@ drain:
 	return posts, nil
 }
 
-func (b *Browser) collectTimelineResponse(ctx context.Context, params json.RawMessage, collector *timelineCollector) {
+type timelineCapture struct {
+	collector *timelineCollector
+	pending   map[string]struct{}
+	fetchBody func(context.Context, string) (json.RawMessage, error)
+}
+
+func (c *timelineCapture) handleEvent(ctx context.Context, ev cdpEvent, sessionID string) {
+	if ev.SessionID != sessionID {
+		return
+	}
+	switch ev.Method {
+	case "Network.responseReceived":
+		if requestID, ok := timelineResponseRequest(ev.Params, c.collector); ok {
+			c.pending[requestID] = struct{}{}
+		}
+	case "Network.loadingFinished":
+		requestID := eventRequestID(ev.Params)
+		if requestID == "" {
+			return
+		}
+		if _, ok := c.pending[requestID]; !ok {
+			return
+		}
+		delete(c.pending, requestID)
+		c.readBody(ctx, requestID)
+	case "Network.loadingFailed":
+		if requestID := eventRequestID(ev.Params); requestID != "" {
+			delete(c.pending, requestID)
+		}
+	}
+}
+
+func timelineResponseRequest(params json.RawMessage, collector *timelineCollector) (string, bool) {
 	var ev struct {
 		RequestID string `json:"requestId"`
 		Response  struct {
-			URL      string `json:"url"`
-			MimeType string `json:"mimeType"`
-			Status   int    `json:"status"`
+			URL    string `json:"url"`
+			Status int    `json:"status"`
 		} `json:"response"`
 	}
-	if json.Unmarshal(params, &ev) != nil || !isTimelineResponse(ev.Response.URL) {
-		return
+	if json.Unmarshal(params, &ev) != nil || ev.RequestID == "" || !isTimelineResponse(ev.Response.URL) {
+		return "", false
 	}
 	if ev.Response.Status == 401 || ev.Response.Status == 403 || ev.Response.Status == 429 {
 		collector.setErr(fmt.Errorf("timeline request returned HTTP %d", ev.Response.Status))
-		return
+		return "", false
 	}
-	raw, err := b.ws.send(ctx, "Network.getResponseBody",
-		map[string]any{"requestId": ev.RequestID}, b.sessionID)
+	return ev.RequestID, true
+}
+
+func eventRequestID(params json.RawMessage) string {
+	var ev struct {
+		RequestID string `json:"requestId"`
+	}
+	if json.Unmarshal(params, &ev) != nil {
+		return ""
+	}
+	return ev.RequestID
+}
+
+func (c *timelineCapture) readBody(ctx context.Context, requestID string) {
+	var raw json.RawMessage
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		raw, err = c.fetchBody(ctx, requestID)
+		if err == nil || !strings.Contains(err.Error(), "No data found for resource") {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 	if err != nil {
-		collector.setErr(err)
+		c.collector.setErr(err)
 		return
 	}
 	var body struct {
@@ -105,17 +178,17 @@ func (b *Browser) collectTimelineResponse(ctx context.Context, params json.RawMe
 	if body.Base64Encoded {
 		decoded, err := base64.StdEncoding.DecodeString(body.Body)
 		if err != nil {
-			collector.setErr(err)
+			c.collector.setErr(err)
 			return
 		}
 		data = decoded
 	}
 	posts, err := ParseTimeline(data)
 	if err != nil {
-		collector.setErr(err)
+		c.collector.setErr(err)
 		return
 	}
-	collector.add(posts)
+	c.collector.add(posts)
 }
 
 func isTimelineResponse(url string) bool {

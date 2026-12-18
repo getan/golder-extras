@@ -789,7 +789,8 @@ func (c *cdpConn) readLoop() {
 			}
 			continue
 		}
-		if msg.Method == "Network.responseReceived" {
+		switch msg.Method {
+		case "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed":
 			select {
 			case c.events <- cdpEvent{Method: msg.Method, Params: msg.Params, SessionID: msg.SessionID}:
 			default:
