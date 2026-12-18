@@ -153,13 +153,14 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			return svc.api.Search(ctx, p.Query, p.Count)
 		case "play":
 			var p struct {
-				Bvid string `json:"bvid"`
-				Page string `json:"page,omitempty"`
+				Bvid    string `json:"bvid"`
+				Page    string `json:"page,omitempty"`
+				Quality int    `json:"quality,omitempty"`
 			}
 			if err := daemon.DecodeParams(req, &p); err != nil {
 				return nil, err
 			}
-			res, err := svc.Play(ctx, p.Bvid, p.Page)
+			res, err := svc.Play(ctx, p.Bvid, p.Page, p.Quality)
 			if err != nil {
 				logf("play %s: %v", p.Bvid, err)
 			} else {
@@ -170,13 +171,14 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			// Read-only: same resolution a play does, but the player is left
 			// alone. The MCP info tool uses it to check a bvid first.
 			var p struct {
-				Bvid string `json:"bvid"`
-				Page string `json:"page,omitempty"`
+				Bvid    string `json:"bvid"`
+				Page    string `json:"page,omitempty"`
+				Quality int    `json:"quality,omitempty"`
 			}
 			if err := daemon.DecodeParams(req, &p); err != nil {
 				return nil, err
 			}
-			np, stream, err := svc.Resolve(ctx, p.Bvid, p.Page)
+			np, stream, err := svc.Resolve(ctx, p.Bvid, p.Page, p.Quality)
 			if err != nil {
 				return nil, err
 			}

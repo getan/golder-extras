@@ -68,6 +68,7 @@ func run(args []string, out, errOut io.Writer) error {
 	cookie := fs.String("cookie", "", "for login: paste a browser cookie instead of scanning")
 	limit := fs.Int("limit", 0, "for popular/recommend/search: how many rows")
 	page := fs.String("page", "", "for play: which part (number or title)")
+	quality := fs.String("quality", "", "for play: video quality (360p|480p|720p|1080p)")
 	media := fs.String("media", "", "for post: comma-separated image files to attach")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(reorderFlags(rest)); err != nil {
@@ -159,14 +160,22 @@ func run(args []string, out, errOut io.Writer) error {
 	case "play":
 		bvid := strings.TrimSpace(fs.Arg(0))
 		if bvid == "" {
-			return fmt.Errorf("usage: golder-bili play <bvid> [--page N]")
+			return fmt.Errorf("usage: golder-bili play <bvid> [--page N] [--quality 720p]")
+		}
+		qn, err := bcli.ParseQuality(*quality)
+		if err != nil {
+			return err
+		}
+		params := map[string]any{"bvid": bvid, "page": *page}
+		if qn > 0 {
+			params["quality"] = qn
 		}
 		if bcli.ForegroundRequested() {
 			// In-terminal renderer (GOLDER_BILI_VO=tct|kitty): the terminal
 			// owns the frames, so this process runs mpv attached to the tty.
 			var res bcli.Resolution
 			if err := bcli.CallOnce(ctx, state, "resolve",
-				map[string]string{"bvid": bvid, "page": *page}, &res); err != nil {
+				params, &res); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "playing: %s (%dp)\n", res.Now.Title, res.Now.Height)
@@ -181,7 +190,7 @@ func run(args []string, out, errOut io.Writer) error {
 		// returns at once and the pane stays usable.
 		var res bcli.Resolution
 		if err := bcli.CallOnce(ctx, state, "play",
-			map[string]string{"bvid": bvid, "page": *page}, &res); err != nil {
+			params, &res); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "playing: %s (%dp)\n", res.Now.Title, res.Now.Height)

@@ -56,6 +56,25 @@ type Resolution struct {
 	Stream bapi.Stream `json:"stream"`
 }
 
+// ParseQuality maps a user-facing quality name to the Bilibili qn code.
+// Empty means "use the session default" and returns 0.
+func ParseQuality(raw string) (int, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return 0, nil
+	case "360p":
+		return bapi.QN360P, nil
+	case "480p":
+		return bapi.QN480P, nil
+	case "720p":
+		return bapi.QN720P, nil
+	case "1080p":
+		return bapi.QN1080P, nil
+	default:
+		return 0, fmt.Errorf("unknown quality %q (use 360p, 480p, 720p, or 1080p)", raw)
+	}
+}
+
 // Status is the session + playback view.
 type Status struct {
 	LoggedIn bool `json:"logged_in"`
@@ -105,7 +124,7 @@ func (s *Service) status() Status {
 // Resolve picks the part to play and resolves its DASH pair. It is the one
 // network step a play needs; the caller uses it to decide before touching the
 // player, so a refusal cannot interrupt what is already playing.
-func (s *Service) Resolve(ctx context.Context, bvid, page string) (NowPlaying, bapi.Stream, error) {
+func (s *Service) Resolve(ctx context.Context, bvid, page string, quality int) (NowPlaying, bapi.Stream, error) {
 	d, err := s.api.View(ctx, bvid)
 	if err != nil {
 		return NowPlaying{}, bapi.Stream{}, err
@@ -119,7 +138,11 @@ func (s *Service) Resolve(ctx context.Context, bvid, page string) (NowPlaying, b
 			}
 		}
 	}
-	stream, err := s.api.PlayURL(ctx, d.ID, cid)
+	qn := quality
+	if qn <= 0 {
+		qn = s.api.PreferredQN()
+	}
+	stream, err := s.api.PlayURLAt(ctx, d.ID, cid, qn)
 	if err != nil {
 		return NowPlaying{}, bapi.Stream{}, err
 	}
@@ -134,8 +157,8 @@ func (s *Service) Resolve(ctx context.Context, bvid, page string) (NowPlaying, b
 // Play resolves the bvid and starts it in the daemon-owned player (its own
 // gpu window). The terminal keeps running: Enter on another row simply calls
 // Play again and replaces the playing entry.
-func (s *Service) Play(ctx context.Context, bvid, page string) (Resolution, error) {
-	np, stream, err := s.Resolve(ctx, bvid, page)
+func (s *Service) Play(ctx context.Context, bvid, page string, quality int) (Resolution, error) {
+	np, stream, err := s.Resolve(ctx, bvid, page, quality)
 	if err != nil {
 		s.playErr = err.Error()
 		return Resolution{}, err

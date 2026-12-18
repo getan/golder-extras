@@ -258,8 +258,9 @@ func (c *Client) View(ctx context.Context, bvid string) (VideoDetail, error) {
 	return d, nil
 }
 
-// Quality codes the provider understands: 32=480P, 64=720P, 80=1080P.
+// Quality codes the provider understands: 16=360P, 32=480P, 64=720P, 80=1080P.
 const (
+	QN360P  = 16
 	QN480P  = 32
 	QN720P  = 64
 	QN1080P = 80
@@ -283,6 +284,52 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64) (Stream, e
 	return c.PlayURLAt(ctx, bvid, cid, c.PreferredQN())
 }
 
+// dashVideo is one DASH video entry from playurl.
+type dashVideo struct {
+	ID      int    `json:"id"`
+	BaseURL string `json:"baseUrl"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Codecs  string `json:"codecs"`
+}
+
+// pickDashVideo selects a stream no higher than qn, preferring H.264 within
+// that quality because mpv handles it everywhere while HEVC can fail on older
+// builds. Providers may include several qualities in one DASH response, so the
+// list being best-first is not enough: choosing its head would ignore qn.
+func pickDashVideo(videos []dashVideo, qn int) dashVideo {
+	chosenID := -1
+	for _, v := range videos {
+		if v.ID <= qn && (chosenID < 0 || v.ID > chosenID) {
+			chosenID = v.ID
+		}
+	}
+	if chosenID < 0 {
+		// Every stream is above the requested ceiling: keep the lowest one the
+		// provider offers instead of the best-first head.
+		for i, v := range videos {
+			if i == 0 || v.ID < chosenID {
+				chosenID = v.ID
+			}
+		}
+	}
+	best := videos[0]
+	found := false
+	for _, v := range videos {
+		if v.ID != chosenID {
+			continue
+		}
+		if !found || strings.HasPrefix(v.Codecs, "avc") {
+			best = v
+			found = true
+			if strings.HasPrefix(v.Codecs, "avc") {
+				break
+			}
+		}
+	}
+	return best
+}
+
 // PlayURLAt resolves a DASH pair asking for qn.
 func (c *Client) PlayURLAt(ctx context.Context, bvid string, cid int64, qn int) (Stream, error) {
 	if qn <= 0 {
@@ -301,13 +348,7 @@ func (c *Client) PlayURLAt(ctx context.Context, bvid string, cid int64, qn int) 
 		Data struct {
 			Quality int `json:"quality"`
 			Dash    struct {
-				Video []struct {
-					ID      int    `json:"id"`
-					BaseURL string `json:"baseUrl"`
-					Width   int    `json:"width"`
-					Height  int    `json:"height"`
-					Codecs  string `json:"codecs"`
-				} `json:"video"`
+				Video []dashVideo `json:"video"`
 				Audio []struct {
 					ID      int    `json:"id"`
 					BaseURL string `json:"baseUrl"`
@@ -322,15 +363,7 @@ func (c *Client) PlayURLAt(ctx context.Context, bvid string, cid int64, qn int) 
 	if len(d.Video) == 0 {
 		return Stream{}, fmt.Errorf("bilibili: no video stream (the video may be region-locked or withdrawn)")
 	}
-	// Prefer an H.264 stream: mpv handles it everywhere, while HEVC can fail on
-	// older builds. The list is ordered best-first, so scan for avc.
-	best := d.Video[0]
-	for _, v := range d.Video {
-		if strings.HasPrefix(v.Codecs, "avc") {
-			best = v
-			break
-		}
-	}
+	best := pickDashVideo(d.Video, qn)
 	audio := ""
 	if len(d.Audio) > 0 {
 		audio = d.Audio[0].BaseURL

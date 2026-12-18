@@ -20,6 +20,14 @@ func NewMCPServer(state State) *mcpsrv.Server {
 	return newMCPServer(state, ensureMCPDaemon, CallOnce)
 }
 
+// videoRequest is the daemon's resolve/play request after quality names have
+// been mapped to Bilibili qn codes.
+type videoRequest struct {
+	Bvid    string `json:"bvid"`
+	Page    string `json:"page,omitempty"`
+	Quality int    `json:"quality,omitempty"`
+}
+
 // ensureMCPDaemon makes the MCP adapter obey the same executable-stamp check as
 // `up` and `login`. Without it, upgrading golder-bilibili left an old daemon
 // running and every MCP playback call kept reaching its stale player code —
@@ -102,13 +110,18 @@ func newMCPServer(state State, ensure func(context.Context, State) error, callOn
 			return got, err
 		})
 	read("bili_info",
-		"Resolve one video's parts and stream quality without starting playback: the same resolution bili_play performs, but the player is left untouched, so a caller can check a bvid before committing to it.",
+		"Resolve one video's parts and stream quality without starting playback: the same resolution bili_play performs, but the player is left untouched, so a caller can check a bvid before committing to it. Optional quality (360p/480p/720p/1080p) caps the stream.",
 		bvidSchema, func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var p struct {
-				Bvid string `json:"bvid"`
-				Page string `json:"page"`
+				Bvid    string `json:"bvid"`
+				Page    string `json:"page"`
+				Quality string `json:"quality"`
 			}
 			if err := mcpsrv.Decode(raw, &p); err != nil {
+				return nil, err
+			}
+			qn, err := ParseQuality(p.Quality)
+			if err != nil {
 				return nil, err
 			}
 			var st Status
@@ -118,15 +131,16 @@ func newMCPServer(state State, ensure func(context.Context, State) error, callOn
 			// info is read-only: it resolves through the same path play uses
 			// but leaves the player untouched.
 			var detail map[string]any
-			err := call(ctx, "resolve", p, &detail)
+			err = call(ctx, "resolve", videoRequest{Bvid: p.Bvid, Page: p.Page, Quality: qn}, &detail)
 			return detail, err
 		})
 	write("bili_play",
-		"Resolve one video and start it in the daemon-owned mpv window (DASH video plus its separate audio track, so both start together). Playback is immediately visible and audible. bvid comes from bili_popular or bili_search; page selects a part by number or title. Answers with what is playing and its live position, not the signed stream URLs.",
+		"Resolve one video and start it in the daemon-owned mpv window (DASH video plus its separate audio track, so both start together). Playback is immediately visible and audible. bvid comes from bili_popular or bili_search; page selects a part by number or title; optional quality (360p/480p/720p/1080p) caps the stream. Answers with what is playing and its live position, not the signed stream URLs.",
 		bvidSchema, func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var p struct {
-				Bvid string `json:"bvid"`
-				Page string `json:"page"`
+				Bvid    string `json:"bvid"`
+				Page    string `json:"page"`
+				Quality string `json:"quality"`
 			}
 			if err := mcpsrv.Decode(raw, &p); err != nil {
 				return nil, err
@@ -134,8 +148,12 @@ func newMCPServer(state State, ensure func(context.Context, State) error, callOn
 			if err := mcpsrv.RequireString("bvid", p.Bvid); err != nil {
 				return nil, err
 			}
+			qn, err := ParseQuality(p.Quality)
+			if err != nil {
+				return nil, err
+			}
 			var res Resolution
-			if err := call(ctx, "play", p, &res); err != nil {
+			if err := call(ctx, "play", videoRequest{Bvid: p.Bvid, Page: p.Page, Quality: qn}, &res); err != nil {
 				return nil, err
 			}
 			var st Status
@@ -217,7 +235,7 @@ const countSchema = `{"type":"object","properties":{"count":{"type":"integer","m
 
 const searchSchema = `{"type":"object","properties":{"query":{"type":"string","minLength":1},"count":{"type":"integer","minimum":1,"maximum":50}},"required":["query"],"additionalProperties":false}`
 
-const bvidSchema = `{"type":"object","properties":{"bvid":{"type":"string","pattern":"^BV[0-9A-Za-z]+$"},"page":{"type":"string"}},"required":["bvid"],"additionalProperties":false}`
+const bvidSchema = `{"type":"object","properties":{"bvid":{"type":"string","pattern":"^BV[0-9A-Za-z]+$"},"page":{"type":"string"},"quality":{"type":"string","enum":["360p","480p","720p","1080p"],"description":"Optional video quality; omit for the session default (1080P signed in, 480P visitor)."}},"required":["bvid"],"additionalProperties":false}`
 
 const seekSchema = `{"type":"object","properties":{"seconds":{"type":"number","minimum":0}},"required":["seconds"],"additionalProperties":false}`
 
