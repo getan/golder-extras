@@ -175,6 +175,55 @@ func TestParseTimelineRetweet(t *testing.T) {
 	}
 }
 
+func TestParseTimelineDetailsAndCountsSchema(t *testing.T) {
+	body := `{"entries":[{"entryId":"tweet-2133802321838846345","content":{"itemContent":{"tweet_results":{"result":{
+      "__typename":"Tweet","rest_id":"2133802321838846345",
+      "legacy":{"conversation_id_str":"2133802321838846345","entities":{},"lang":"zh"},
+      "details":{"full_text":"华为芯片 &amp; 供应链","created_at_ms":1797604320000},
+      "counts":{"reply_count":20,"retweet_count":2,"favorite_count":69,"quote_count":3},
+      "core":{"user_results":{"result":{"core":{"name":"KZG 口罩哥","screen_name":"KZG6886"}}}},
+      "views":{"count":"27386"}
+    }}}}}]}`
+	posts, err := ParseTimeline([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want 1: %+v", len(posts), posts)
+	}
+	p := posts[0]
+	if p.ID != "2133802321838846345" || p.Author != "KZG 口罩哥" || p.Handle != "KZG6886" {
+		t.Fatalf("identity = %+v", p)
+	}
+	if p.Text != "华为芯片 & 供应链" {
+		t.Fatalf("text = %q, want details.full_text", p.Text)
+	}
+	if p.CreatedAt.IsZero() || p.CreatedAt.UnixMilli() != 1797604320000 {
+		t.Fatalf("created_at = %v, want details.created_at_ms", p.CreatedAt)
+	}
+	if p.Replies != 20 || p.Reposts != 2 || p.Likes != 69 || p.Quotes != 3 || p.Views != 27386 {
+		t.Fatalf("stats = replies %d reposts %d likes %d quotes %d views %d", p.Replies, p.Reposts, p.Likes, p.Quotes, p.Views)
+	}
+}
+
+func TestParseTimelineNoteTweetOverridesDetails(t *testing.T) {
+	body := `{"entries":[{"entryId":"tweet-3","content":{"itemContent":{"tweet_results":{"result":{
+      "__typename":"Tweet","rest_id":"3",
+      "legacy":{"conversation_id_str":"3","entities":{},"lang":"zh"},
+      "details":{"full_text":"short details text","created_at_ms":1797604320000},
+      "note_tweet":{"note_tweet_results":{"result":{"text":"long note text"}}},
+      "counts":{"reply_count":1,"retweet_count":2,"favorite_count":3,"quote_count":4},
+      "core":{"user_results":{"result":{"core":{"name":"Alice","screen_name":"alice"}}}}
+    }}}}}]}`
+	posts, err := ParseTimeline([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 || posts[0].Text != "long note text" {
+		t.Fatalf("posts = %+v, want note_tweet text", posts)
+	}
+}
+
 func TestParseTimelineInvalidJSON(t *testing.T) {
 	if _, err := ParseTimeline([]byte("not json")); err == nil {
 		t.Fatal("invalid JSON must be an error")

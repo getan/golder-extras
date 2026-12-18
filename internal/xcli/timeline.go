@@ -105,7 +105,7 @@ func parseTweetResult(v any) (Post, bool) {
 	}
 	legacy := mapValue(m, "legacy")
 	if legacy == nil {
-		return Post{}, false
+		legacy = map[string]any{}
 	}
 	id := stringValue(m["rest_id"])
 	if id == "" {
@@ -132,7 +132,12 @@ func parseTweetResult(v any) (Post, bool) {
 		}
 	}
 
-	text := stringValue(legacy["full_text"])
+	details := mapValue(m, "details")
+	counts := mapValue(m, "counts")
+	text := stringValue(details["full_text"])
+	if text == "" {
+		text = stringValue(legacy["full_text"])
+	}
 	if note := mapValue(mapValue(m, "note_tweet"), "note_tweet_results"); note != nil {
 		if body := mapValue(note, "result"); body != nil {
 			if long := stringValue(body["text"]); long != "" {
@@ -144,12 +149,12 @@ func parseTweetResult(v any) (Post, bool) {
 		ID:        id,
 		Author:    name,
 		Handle:    handle,
-		CreatedAt: parseTimelineTime(stringValue(legacy["created_at"])),
+		CreatedAt: parseTweetCreatedAt(details, legacy),
 		Text:      html.UnescapeString(text),
-		Replies:   intValue(legacy["reply_count"]),
-		Reposts:   intValue(legacy["retweet_count"]),
-		Likes:     intValue(legacy["favorite_count"]),
-		Quotes:    intValue(legacy["quote_count"]),
+		Replies:   countValue(counts, legacy, "reply_count"),
+		Reposts:   countValue(counts, legacy, "retweet_count"),
+		Likes:     countValue(counts, legacy, "favorite_count"),
+		Quotes:    countValue(counts, legacy, "quote_count"),
 		Media:     parseMedia(legacy),
 	}
 	if views := mapValue(m, "views"); views != nil {
@@ -238,6 +243,24 @@ func parseTimelineTime(raw string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+func parseTweetCreatedAt(details, legacy map[string]any) time.Time {
+	if details != nil {
+		if ms := intValue(details["created_at_ms"]); ms > 0 {
+			return time.UnixMilli(int64(ms))
+		}
+	}
+	return parseTimelineTime(stringValue(legacy["created_at"]))
+}
+
+func countValue(counts, legacy map[string]any, key string) int {
+	if counts != nil {
+		if v, ok := counts[key]; ok {
+			return intValue(v)
+		}
+	}
+	return intValue(legacy[key])
 }
 
 func dedupePosts(posts []Post) []Post {
