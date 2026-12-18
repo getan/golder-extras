@@ -37,6 +37,12 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			return Version, nil
 		case "status":
 			return svc.Status(ctx), nil
+		case "prepare":
+			st, err := svc.Prepare(ctx)
+			if err != nil {
+				logf("prepare: %v", err)
+			}
+			return st, err
 		case "login":
 			return svc.Login(ctx)
 		case "import_cookies":

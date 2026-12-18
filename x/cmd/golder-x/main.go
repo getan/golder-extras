@@ -108,7 +108,7 @@ func run(args []string, out, errOut io.Writer) error {
 		return xcli.NewMCPServer(state).Run(ctx, &mcp.StdioTransport{})
 	case "status":
 		var st xcli.Status
-		if err := xcli.CallOnce(ctx, state, "status", nil, &st); err != nil {
+		if err := xcli.CallOnce(ctx, state, "prepare", nil, &st); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "logged_in=%v browser=%v\n", st.LoggedIn, st.Browser)
@@ -212,7 +212,7 @@ func login(ctx context.Context, state xcli.State, out io.Writer) error {
 		fmt.Fprintln(out, "daemon started")
 	}
 	var st xcli.Status
-	if err := xcli.CallOnce(ctx, state, "status", nil, &st); err != nil {
+	if err := xcli.CallOnce(ctx, state, "prepare", nil, &st); err != nil {
 		return err
 	}
 	if st.LoggedIn {

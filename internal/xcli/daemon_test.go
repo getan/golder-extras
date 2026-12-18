@@ -39,6 +39,16 @@ func TestDaemonStatusRPCWithoutBrowser(t *testing.T) {
 			if st.Message == "" {
 				t.Fatal("status must explain how to log in")
 			}
+			var prep Status
+			prepCtx, prepCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			prepErr := CallOnce(prepCtx, state, "prepare", nil, &prep)
+			prepCancel()
+			if prepErr != nil {
+				t.Fatalf("prepare without profile: %v", prepErr)
+			}
+			if prep.Browser || prep.LoggedIn {
+				t.Fatalf("prepare without profile started a browser or claimed login: %+v", prep)
+			}
 			break
 		}
 		if time.Now().After(deadline) {

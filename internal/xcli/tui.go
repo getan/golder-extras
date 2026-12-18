@@ -69,7 +69,7 @@ func newTUI(ctx context.Context, state State) *TUI {
 }
 
 func (m *TUI) Init() tea.Cmd {
-	return tea.Batch(m.refreshStatus(), tickTUI())
+	return tea.Batch(m.prepare(), tickTUI())
 }
 
 func tickTUI() tea.Cmd {
@@ -80,6 +80,16 @@ func (m *TUI) refreshStatus() tea.Cmd {
 	return func() tea.Msg {
 		var st Status
 		err := CallOnce(m.ctx, m.state, "status", nil, &st)
+		return tuiStatusMsg{st: st, er: err}
+	}
+}
+
+// prepare restores the persistent X profile when a fresh daemon starts after
+// a TUI/daemon restart, so the saved login is recognized before loading home.
+func (m *TUI) prepare() tea.Cmd {
+	return func() tea.Msg {
+		var st Status
+		err := CallOnce(m.ctx, m.state, "prepare", nil, &st)
 		return tuiStatusMsg{st: st, er: err}
 	}
 }

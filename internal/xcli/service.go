@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -68,6 +69,40 @@ func (s *Service) Status(ctx context.Context) Status {
 		st.Message = "not logged in; run `golder-x login`"
 	}
 	return st
+}
+
+// Prepare starts the headless browser when a persistent profile exists so a
+// fresh daemon after a restart restores the saved X session from its
+// auth_token cookie instead of reporting logged out. Without a profile it
+// leaves Chrome closed so first-run status/login can still show guidance.
+func (s *Service) Prepare(ctx context.Context) (Status, error) {
+	if _, err := os.Stat(s.profilePath()); err != nil {
+		return s.Status(ctx), nil
+	}
+	b, err := s.ensureBrowserPage(ctx)
+	if err != nil {
+		return s.Status(ctx), err
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		logged, loginErr := b.LoggedIn(ctx)
+		if loginErr == nil && logged {
+			break
+		}
+		if loginErr != nil && isConnectionError(loginErr) {
+			s.dropBrowser()
+			return s.Status(ctx), loginErr
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return s.Status(ctx), ctx.Err()
+		case <-time.After(xImportVerifyPoll):
+		}
+	}
+	return s.Status(ctx), nil
 }
 
 func (s *Service) ensureBrowser(ctx context.Context) (*Browser, error) {

@@ -21,7 +21,9 @@ headless Chrome and owns `chrome-profile/` under `~/.local/state/golder-x/`;
 `GOLDER_X_CHROME` overrides the browser binary, and `KITTY_BROWSE_CHROME`
 overrides the browser used by the pane. X prefers an installed Brave for its
 daemon browser and login pane, falling back to Chrome/Chromium; other tools
-keep their own browser preference.
+keep their own browser preference. The persistent `chrome-profile/` session is
+restored automatically after a daemon/TUI restart, so signing in again is not
+required.
 
 Chromium ignores `HTTP(S)_PROXY` environment variables on macOS, so the
 daemon passes an explicit `--proxy-server` flag. It reads `GOLDER_X_PROXY`,
