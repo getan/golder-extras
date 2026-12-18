@@ -28,7 +28,7 @@ overrides the browser used by the pane.
 ## TUI
 
 - `j` / `k` move through the visible conversation list
-- `enter` open the selected conversation and load its visible messages
+- `enter` open the selected conversation and load its messages (including scrollback history)
 - `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
 - mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane and an overflowing conversation list show proportional scrollbars and percentages, and the message pane opens at the latest message
 - `/` or `Ctrl+F` focus the conversation search box at the top of the left list (type to filter loaded conversations, Enter opens, Esc clears)
@@ -63,7 +63,7 @@ real logged-in page when Feishu changes its frontend.
 
 - `feishu_status`: login and browser state
 - `feishu_chats`: main-list conversation snapshot (background-paged and cached); returns stable `id`, current `index`, name/preview/unread/muted; optional `query` filters name/preview
-- `feishu_messages`: visible messages of one conversation; target by `chat_id` or `name` (either is enough; legacy `chat_index` is positional and can shift); optional `query` filters sender/text/`[图片]`, and `include_images: true` attaches up to 8 PNG image blocks on demand (`image_count` placeholders are always reported)
+- `feishu_messages`: messages of one conversation; scrolls the virtualized message list to load older history (default 200 messages, max 1000; optional `limit`); target by `chat_id` or `name` (either is enough; legacy `chat_index` is positional and can shift); optional `query` filters sender/text/`[图片]`, and `include_images: true` attaches up to 8 PNG image blocks on demand (`image_count` placeholders are always reported)
 - `feishu_send`: target by `chat_id` or `name` and send `text` immediately; the selected conversation title is verified before typing/sending (visible to other people and cannot be undone).
 
 The tool surface stays four orthogonal tools: search and image access are

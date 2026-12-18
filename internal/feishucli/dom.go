@@ -384,7 +384,14 @@ const chatListScrollTopJS = `(() => {
   return 'ok';
 })()`
 
-const messagesJS = `(() => {
+func messageSnapshotJS(includeHidden bool) string {
+	mainFilter := "\n    els = els.filter(visible);"
+	fallbackFilter := ".filter(visible)"
+	if includeHidden {
+		mainFilter = ""
+		fallbackFilter = ""
+	}
+	return `(() => {
   const pick = (root, sels) => {
     for (const s of sels) {
       const el = root.querySelector(s);
@@ -394,6 +401,18 @@ const messagesJS = `(() => {
   };
   const textOf = el => el ? (el.innerText || el.textContent || '').replace(/\u00a0/g, ' ').trim() : '';
   const visible = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+  const idOf = el => {
+    const ds = el.dataset || {};
+    const raw = el.getAttribute('data-message-id') || el.getAttribute('data-msg-id') || el.getAttribute('data-id') ||
+      el.id || ds.messageId || ds.msgId || '';
+    if (raw) return String(raw).trim();
+    for (const k of Object.keys(el)) {
+      if (!k.startsWith('__react')) continue;
+      const root = el[k];
+      if (root && typeof root.key === 'string' && root.key) return String(root.key).replace(/^\.?\$/, '');
+    }
+    return '';
+  };
   const imagesOf = root => {
     if (!root) return [];
     const out = [];
@@ -411,10 +430,9 @@ const messagesJS = `(() => {
   };
   const timeRe = /^(?:昨天|前天|(?:星期|周)[一二三四五六日天])?\s*\d{1,2}:\d{2}(?::\d{2})?$|^\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}$/;
   let els = [...document.querySelectorAll('.js-message-item')];
-  if (els.length) {
-    els = els.filter(visible);
+  if (els.length) {` + mainFilter + `
   } else {
-    els = [...document.querySelectorAll('[class*="message-item"], [class*="messageItem"], [data-message-id], [data-msg-id]')].filter(visible);
+    els = [...document.querySelectorAll('[class*="message-item"], [class*="messageItem"], [data-message-id], [data-msg-id]')]` + fallbackFilter + `;
   }
   const titleEl = document.querySelector('.chatWindow_chatName') || document.querySelector('.chat-tab-name');
   const chatTitle = titleEl ? textOf(titleEl).replace(/\s+/g, ' ') : '';
@@ -457,9 +475,63 @@ const messagesJS = `(() => {
       body = lines.filter(l => l !== sender && l !== time && l !== chatTitle && !timeRe.test(l)).join(' ');
     }
     if (!body && images.length === 0) continue;
-    items.push({sender, time, text: body, self, images});
+    items.push({id: idOf(el), sender, time, text: body, self, images});
   }
   return JSON.stringify(items);
+})()`
+}
+
+var messagesJS = messageSnapshotJS(false)
+var messagesHistoryJS = messageSnapshotJS(true)
+
+const messageScrollerFinderJS = `
+  const __fsMessageScroller = () => {
+    const items = [...document.querySelectorAll('.js-message-item')];
+    for (const item of items) {
+      let p = item.parentElement;
+      while (p && p !== document.body) {
+        if (p.classList && p.classList.contains('scroller') && p.scrollHeight > p.clientHeight) return p;
+        p = p.parentElement;
+      }
+    }
+    for (const item of items) {
+      let p = item.parentElement;
+      while (p && p !== document.body) {
+        const oy = getComputedStyle(p).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight) return p;
+        p = p.parentElement;
+      }
+    }
+    const scrollers = [...document.querySelectorAll('.scroller')].filter(s => s.scrollHeight > s.clientHeight);
+    return scrollers.length ? scrollers[scrollers.length - 1] : null;
+  };
+`
+
+const messageScrollerMetricsJS = `(() => {` + messageScrollerFinderJS + `
+  const el = __fsMessageScroller();
+  if (!el) return JSON.stringify({exists: false});
+  const max = Math.max(el.scrollHeight - el.clientHeight, 0);
+  return JSON.stringify({exists: true, top: el.scrollTop, max: max, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight});
+})()`
+
+const messageScrollTopJS = `(() => {` + messageScrollerFinderJS + `
+  const el = __fsMessageScroller();
+  if (!el) return JSON.stringify({ok: false, exists: false});
+  el.scrollTop = 0;
+  el.dispatchEvent(new Event('scroll', {bubbles: true}));
+  try { el.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: -600})); } catch (e) {}
+  const max = Math.max(el.scrollHeight - el.clientHeight, 0);
+  return JSON.stringify({ok: true, exists: true, top: el.scrollTop, max: max, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight});
+})()`
+
+const messageScrollBottomJS = `(() => {` + messageScrollerFinderJS + `
+  const el = __fsMessageScroller();
+  if (!el) return JSON.stringify({ok: false, exists: false});
+  const max = Math.max(el.scrollHeight - el.clientHeight, 0);
+  el.scrollTop = max;
+  el.dispatchEvent(new Event('scroll', {bubbles: true}));
+  try { el.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: 600})); } catch (e) {}
+  return JSON.stringify({ok: true, exists: true, top: el.scrollTop, max: max, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight});
 })()`
 
 func chatPointJS(index int) string {
@@ -786,11 +858,31 @@ func ParseChats(raw string) ([]Chat, error) {
 
 // ParseMessages decodes the JSON string produced by messagesJS.
 func ParseMessages(raw string) ([]Message, error) {
+	records, err := parseMessageRecords(raw, defaultMessagesLimit)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]Message, len(records))
+	for i, rec := range records {
+		msg := rec.Message
+		msg.Index = i
+		messages[i] = msg
+	}
+	return messages, nil
+}
+
+type messageRecord struct {
+	Message Message
+	Key     string
+}
+
+func parseMessageRecords(raw string, max int) ([]messageRecord, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" || raw == "[]" {
-		return []Message{}, nil
+		return []messageRecord{}, nil
 	}
 	var items []struct {
+		ID     string   `json:"id"`
 		Sender string   `json:"sender"`
 		Time   string   `json:"time"`
 		Text   string   `json:"text"`
@@ -800,13 +892,14 @@ func ParseMessages(raw string) ([]Message, error) {
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
 		return nil, fmt.Errorf("decode messages: %w", err)
 	}
-	out := make([]Message, 0, len(items))
+	out := make([]messageRecord, 0, len(items))
+	occurrence := make(map[string]int, len(items))
 	for _, it := range items {
 		text := strings.TrimSpace(it.Text)
 		images := make([]string, 0, len(it.Images))
 		seen := make(map[string]struct{}, len(it.Images))
-		for _, raw := range it.Images {
-			u := strings.TrimSpace(raw)
+		for _, rawImg := range it.Images {
+			u := strings.TrimSpace(rawImg)
 			if u == "" || len(u) > 8192 {
 				continue
 			}
@@ -822,11 +915,10 @@ func ParseMessages(raw string) ([]Message, error) {
 		if text == "" && len(images) == 0 {
 			continue
 		}
-		if len(out) >= 200 {
+		if max > 0 && len(out) >= max {
 			break
 		}
 		msg := Message{
-			Index:  len(out),
 			Sender: strings.TrimSpace(it.Sender),
 			Time:   strings.TrimSpace(it.Time),
 			Text:   text,
@@ -835,9 +927,53 @@ func ParseMessages(raw string) ([]Message, error) {
 		if len(images) > 0 {
 			msg.Images = images
 		}
-		out = append(out, msg)
+		out = append(out, messageRecord{Message: msg, Key: messageKey(it.ID, msg, occurrence)})
 	}
 	return out, nil
+}
+
+func messageKey(domID string, msg Message, occurrence map[string]int) string {
+	if id := strings.TrimSpace(domID); id != "" {
+		return "id:" + id
+	}
+	self := "0"
+	if msg.Self {
+		self = "1"
+	}
+	base := strings.Join([]string{
+		"msg", msg.Sender, msg.Time, msg.Text, self, strings.Join(msg.Images, "\x1e"),
+	}, "\x1f")
+	n := occurrence[base]
+	occurrence[base] = n + 1
+	if n == 0 {
+		return base
+	}
+	return fmt.Sprintf("%s\x1f%d", base, n)
+}
+
+const (
+	defaultMessagesLimit = 200
+	maxMessagesLimit     = 1000
+)
+
+var (
+	messageHistoryStepWait     = 600 * time.Millisecond
+	messageHistoryMaxDuration  = 20 * time.Second
+	messageHistoryMaxRounds    = 40
+	messageHistoryStableRounds = 3
+)
+
+func normalizeMessagesLimit(limit int) (int, error) {
+	if limit < 0 {
+		return 0, fmt.Errorf("limit must be >= 0")
+	}
+	if limit == 0 {
+		return defaultMessagesLimit, nil
+	}
+	if limit > maxMessagesLimit {
+		return maxMessagesLimit, nil
+	}
+	return limit, nil
 }
 
 func chatFingerprint(chats []Chat) string {
@@ -1263,28 +1399,182 @@ func (b *Browser) fetchChatsDOM(ctx context.Context) ([]Chat, error) {
 	}
 }
 
-// FetchMessages selects the target conversation and polls for the rendered message
-// list, since the conversation view loads asynchronously.
+// FetchMessages selects the target conversation and returns its messages in
+// chronological order, scrolling the virtualized message list to load older
+// history and restoring the view to the bottom afterwards.
 func (b *Browser) FetchMessages(ctx context.Context, chat Chat) ([]Message, error) {
+	return b.FetchMessagesLimit(ctx, chat, 0)
+}
+
+// FetchMessagesLimit is FetchMessages with an explicit maximum message count.
+// The default is defaultMessagesLimit (200), clamped to maxMessagesLimit
+// (1000); when history is longer than the limit, the newest messages are kept.
+func (b *Browser) FetchMessagesLimit(ctx context.Context, chat Chat, limit int) ([]Message, error) {
+	maxMessages, err := normalizeMessagesLimit(limit)
+	if err != nil {
+		return nil, err
+	}
 	if err := b.clickChat(ctx, chat); err != nil {
 		return nil, err
 	}
+	return fetchMessagesDOM(ctx, b.eval, maxMessages)
+}
+
+type messageEvalFunc func(context.Context, string) (json.RawMessage, error)
+
+type messageScrollerInfo struct {
+	Exists       bool `json:"exists"`
+	OK           bool `json:"ok"`
+	Top          int  `json:"top"`
+	Max          int  `json:"max"`
+	ScrollHeight int  `json:"scrollHeight"`
+	ClientHeight int  `json:"clientHeight"`
+}
+
+func evalMessageRecords(ctx context.Context, eval messageEvalFunc, expr string, max int) ([]messageRecord, error) {
+	raw, err := eval(ctx, expr)
+	if err != nil {
+		return nil, err
+	}
+	var decoded string
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil, fmt.Errorf("decode messages value: %w", err)
+	}
+	return parseMessageRecords(decoded, max)
+}
+
+func evalJSONStringValue(ctx context.Context, eval messageEvalFunc, expr string, out any) error {
+	raw, err := eval(ctx, expr)
+	if err != nil {
+		return err
+	}
+	var decoded string
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return fmt.Errorf("decode DOM value: %w", err)
+	}
+	if strings.TrimSpace(decoded) == "" || decoded == "null" {
+		return nil
+	}
+	return json.Unmarshal([]byte(decoded), out)
+}
+
+type messageHistory struct {
+	records []messageRecord
+	index   map[string]int
+}
+
+func newMessageHistory(initial []messageRecord) *messageHistory {
+	h := &messageHistory{index: make(map[string]int)}
+	for _, rec := range initial {
+		if _, ok := h.index[rec.Key]; ok {
+			continue
+		}
+		h.index[rec.Key] = len(h.records)
+		h.records = append(h.records, rec)
+	}
+	return h
+}
+
+func (h *messageHistory) len() int { return len(h.records) }
+
+func (h *messageHistory) reindex() {
+	h.index = make(map[string]int, len(h.records))
+	for i, rec := range h.records {
+		h.index[rec.Key] = i
+	}
+}
+
+// mergeOlder merges a snapshot taken at the top of the message list into the
+// accumulated history. New records are placed relative to known overlap; a
+// snapshot with no overlap is treated as an older page and prepended.
+func (h *messageHistory) mergeOlder(snapshot []messageRecord) int {
+	if len(snapshot) == 0 {
+		return 0
+	}
+	unique := make([]messageRecord, 0, len(snapshot))
+	seen := make(map[string]struct{}, len(snapshot))
+	for _, rec := range snapshot {
+		if _, ok := seen[rec.Key]; ok {
+			continue
+		}
+		seen[rec.Key] = struct{}{}
+		unique = append(unique, rec)
+	}
+	insertBefore := make(map[int][]messageRecord)
+	pending := make([]messageRecord, 0)
+	hasKnown := false
+	lastKnown := -1
+	for _, rec := range unique {
+		if pos, ok := h.index[rec.Key]; ok {
+			if len(pending) > 0 {
+				insertBefore[pos] = append(insertBefore[pos], pending...)
+				pending = pending[:0]
+			}
+			hasKnown = true
+			lastKnown = pos
+			continue
+		}
+		pending = append(pending, rec)
+	}
+	if len(pending) > 0 {
+		if !hasKnown {
+			insertBefore[0] = append(insertBefore[0], pending...)
+		} else {
+			insertBefore[lastKnown+1] = append(insertBefore[lastKnown+1], pending...)
+		}
+	}
+	records := make([]messageRecord, 0, len(h.records)+len(unique))
+	added := 0
+	addedKeys := make(map[string]struct{})
+	for i := 0; i <= len(h.records); i++ {
+		for _, rec := range insertBefore[i] {
+			if _, exists := h.index[rec.Key]; exists {
+				continue
+			}
+			if _, dup := addedKeys[rec.Key]; dup {
+				continue
+			}
+			addedKeys[rec.Key] = struct{}{}
+			records = append(records, rec)
+			added++
+		}
+		if i < len(h.records) {
+			records = append(records, h.records[i])
+		}
+	}
+	if added == 0 {
+		return 0
+	}
+	h.records = records
+	h.reindex()
+	return added
+}
+
+func (h *messageHistory) finalize(limit int) []Message {
+	records := h.records
+	if limit > 0 && len(records) > limit {
+		records = records[len(records)-limit:]
+	}
+	messages := make([]Message, len(records))
+	for i, rec := range records {
+		msg := rec.Message
+		msg.Index = i
+		messages[i] = msg
+	}
+	return messages
+}
+
+func fetchMessagesDOM(ctx context.Context, eval messageEvalFunc, limit int) ([]Message, error) {
 	deadline := time.Now().Add(domWaitTimeout)
+	var initial []messageRecord
 	for {
-		raw, err := b.eval(ctx, messagesJS)
+		records, err := evalMessageRecords(ctx, eval, messagesJS, maxMessagesLimit)
 		if err != nil {
 			return nil, err
 		}
-		var decoded string
-		if err := json.Unmarshal(raw, &decoded); err != nil {
-			return nil, fmt.Errorf("decode messages value: %w", err)
-		}
-		messages, err := ParseMessages(decoded)
-		if err != nil {
-			return nil, err
-		}
-		if len(messages) > 0 || !time.Now().Before(deadline) {
-			return messages, nil
+		initial = records
+		if len(initial) > 0 || !time.Now().Before(deadline) {
+			break
 		}
 		select {
 		case <-ctx.Done():
@@ -1292,6 +1582,61 @@ func (b *Browser) FetchMessages(ctx context.Context, chat Chat) ([]Message, erro
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
+	history := newMessageHistory(initial)
+	if history.len() == 0 || history.len() >= limit {
+		return history.finalize(limit), nil
+	}
+	var metrics messageScrollerInfo
+	if err := evalJSONStringValue(ctx, eval, messageScrollerMetricsJS, &metrics); err != nil {
+		return nil, err
+	}
+	if !metrics.Exists || metrics.Max <= 0 {
+		return history.finalize(limit), nil
+	}
+	start := time.Now()
+	stableRounds := 0
+	prevHeight := metrics.ScrollHeight
+	scrolled := false
+	for rounds := 0; rounds < messageHistoryMaxRounds && time.Since(start) < messageHistoryMaxDuration; rounds++ {
+		if history.len() >= limit {
+			break
+		}
+		var step messageScrollerInfo
+		if err := evalJSONStringValue(ctx, eval, messageScrollTopJS, &step); err != nil {
+			return nil, err
+		}
+		if !step.Exists {
+			break
+		}
+		scrolled = true
+		if err := waitScrollDelay(ctx, messageHistoryStepWait); err != nil {
+			return nil, err
+		}
+		snapshot, err := evalMessageRecords(ctx, eval, messagesHistoryJS, maxMessagesLimit)
+		if err != nil {
+			return nil, err
+		}
+		added := history.mergeOlder(snapshot)
+		if err := evalJSONStringValue(ctx, eval, messageScrollerMetricsJS, &metrics); err != nil {
+			return nil, err
+		}
+		if !metrics.Exists {
+			break
+		}
+		if added == 0 && metrics.ScrollHeight == prevHeight {
+			stableRounds++
+		} else {
+			stableRounds = 0
+		}
+		prevHeight = metrics.ScrollHeight
+		if stableRounds >= messageHistoryStableRounds {
+			break
+		}
+	}
+	if scrolled {
+		_ = evalJSONStringValue(ctx, eval, messageScrollBottomJS, &metrics)
+	}
+	return history.finalize(limit), nil
 }
 
 // SendMessage selects the target conversation (verifying its title), focuses

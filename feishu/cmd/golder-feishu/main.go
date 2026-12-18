@@ -69,6 +69,7 @@ func run(args []string, out, errOut io.Writer) error {
 	chat := fs.Int("chat", 0, "for messages/send: conversation index from `chats`")
 	chatName := fs.String("name", "", "for messages/send: conversation name")
 	chatID := fs.String("chat-id", "", "for messages/send: stable conversation id from chats/MCP")
+	messagesLimit := fs.Int("limit", 0, "for messages: maximum number of messages to return (default 200, max 1000)")
 	outPath := fs.String("out", "", "for dump: where to save the page HTML")
 	urlFlag := fs.String("url", "", "for login: Feishu tenant messenger URL (saved to the state directory)")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
@@ -158,9 +159,15 @@ func run(args []string, out, errOut io.Writer) error {
 		if arg := strings.TrimSpace(fs.Arg(0)); arg != "" && *chat == 0 {
 			fmt.Sscanf(arg, "%d", &idx)
 		}
+		params := cliChatParams(idx, *chatName, *chatID)
+		if *messagesLimit != 0 {
+			if *messagesLimit < 0 {
+				return fmt.Errorf("limit must be >= 0")
+			}
+			params["limit"] = *messagesLimit
+		}
 		var res feishucli.MessagesResult
-		if err := feishucli.CallOnce(ctx, state, "messages",
-			cliChatParams(idx, *chatName, *chatID), &res); err != nil {
+		if err := feishucli.CallOnce(ctx, state, "messages", params, &res); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "== %s (#%d) · %d messages ==\n", res.Chat, res.ChatIndex, len(res.Messages))
@@ -554,7 +561,7 @@ func usage(out io.Writer) {
   golder-feishu ui          attach to a running daemon
   golder-feishu login [-url <tenant-url>]  open a browser pane (or Chrome) to log in to Feishu web
   golder-feishu chats       list the visible conversations
-  golder-feishu messages [-chat N | -name NAME | -chat-id ID]  print one conversation's messages
+  golder-feishu messages [-chat N | -name NAME | -chat-id ID] [-limit N]  print one conversation's messages (loads scrollback history)
   golder-feishu send [-chat N | -name NAME | -chat-id ID] <text>  send a message (confirmed in this CLI)
   golder-feishu pending     list pending confirmation tickets
   golder-feishu approve <id>  approve a ticket returned by MCP feishu_send

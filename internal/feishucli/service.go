@@ -266,10 +266,19 @@ func (s *Service) Chats(ctx context.Context) (ChatListResult, error) {
 }
 
 // Messages resolves one conversation by stable chat_id/name (or legacy index)
-// and reads its visible messages.
+// and reads its messages, scrolling the virtualized list to load older history.
 func (s *Service) Messages(ctx context.Context, target chatTarget) (MessagesResult, error) {
+	return s.MessagesLimit(ctx, target, 0)
+}
+
+// MessagesLimit is Messages with an optional maximum message count. Zero uses
+// the default (200), and values above the hard limit are clamped to 1000.
+func (s *Service) MessagesLimit(ctx context.Context, target chatTarget, limit int) (MessagesResult, error) {
 	if target.empty() {
 		return MessagesResult{}, fmt.Errorf("one of chat_id, name, or chat_index is required")
+	}
+	if _, err := normalizeMessagesLimit(limit); err != nil {
+		return MessagesResult{}, err
 	}
 	b, err := s.ensureBrowser(ctx)
 	if err != nil {
@@ -289,7 +298,7 @@ func (s *Service) Messages(ctx context.Context, target chatTarget) (MessagesResu
 	if err != nil {
 		return MessagesResult{}, err
 	}
-	messages, err := b.FetchMessages(ctx, chat)
+	messages, err := b.FetchMessagesLimit(ctx, chat, limit)
 	if err != nil {
 		if isConnectionError(err) {
 			s.dropBrowser()

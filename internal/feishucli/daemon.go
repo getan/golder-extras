@@ -91,7 +91,7 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			if target.empty() {
 				return nil, fmt.Errorf("one of chat_id, name, or chat_index is required")
 			}
-			res, err := svc.Messages(ctx, target)
+			res, err := svc.MessagesLimit(ctx, target, p.Limit)
 			if err != nil {
 				logf("messages %s: %v", target.label(), err)
 			} else {
@@ -194,6 +194,7 @@ type chatParams struct {
 	ChatIndex *int   `json:"chat_index,omitempty"`
 	ChatID    string `json:"chat_id,omitempty"`
 	Name      string `json:"name,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
 }
 
 func (p chatParams) target() chatTarget {
