@@ -36,6 +36,52 @@ func containsArg(args []string, want string) bool {
 	return false
 }
 
+func TestXChromeLaunchArgsProxy(t *testing.T) {
+	args := chromeLaunchArgsWithProxy("/tmp/x-profile", true, "http://127.0.0.1:7897")
+	if !containsArg(args, "--proxy-server=http://127.0.0.1:7897") {
+		t.Fatalf("proxy args missing --proxy-server: %v", args)
+	}
+	if !containsArg(args, "--headless=new") {
+		t.Fatalf("proxy args missing --headless=new: %v", args)
+	}
+	plain := chromeLaunchArgsWithProxy("/tmp/x-profile", false, "")
+	for _, arg := range plain {
+		if strings.HasPrefix(arg, "--proxy-server=") {
+			t.Fatalf("empty proxy must not add --proxy-server: %v", plain)
+		}
+	}
+}
+
+func TestXChromeProxyPrefersExplicitAndGOLDERProxy(t *testing.T) {
+	t.Setenv("GOLDER_X_PROXY", "http://127.0.0.1:9999")
+	t.Setenv("GOLDER_PROXY", "http://127.0.0.1:7897")
+	if got := ChromeProxy(); got != "http://127.0.0.1:9999" {
+		t.Fatalf("ChromeProxy = %q, want GOLDER_X_PROXY override", got)
+	}
+	t.Setenv("GOLDER_X_PROXY", "")
+	if got := ChromeProxy(); got != "http://127.0.0.1:7897" {
+		t.Fatalf("ChromeProxy = %q, want GOLDER_PROXY fallback", got)
+	}
+}
+
+func TestXNavigatedAcceptsInteractiveAndComplete(t *testing.T) {
+	cases := []struct {
+		ready, href string
+		want        bool
+	}{
+		{"interactive", "https://x.com/login", true},
+		{"complete", "https://x.com/home", true},
+		{"loading", "https://x.com/login", false},
+		{"complete", "about:blank", false},
+		{"complete", "", false},
+	}
+	for _, tt := range cases {
+		if got := navigated(tt.ready, tt.href); got != tt.want {
+			t.Errorf("navigated(%q, %q) = %v, want %v", tt.ready, tt.href, got, tt.want)
+		}
+	}
+}
+
 func TestXBrowserCookieParams(t *testing.T) {
 	params := browserCookieParams([]BrowserCookie{
 		{Name: "auth_token", Value: "v1", Domain: ".x.com", Path: "", Expires: 1700000000, HTTPOnly: true, Secure: true, SameSite: "Lax"},

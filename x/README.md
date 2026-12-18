@@ -21,6 +21,12 @@ headless Chrome and owns `chrome-profile/` under `~/.local/state/golder-x/`;
 `GOLDER_X_CHROME` overrides the browser binary, and `KITTY_BROWSE_CHROME`
 overrides the browser used by the pane.
 
+Chromium ignores `HTTP(S)_PROXY` environment variables on macOS, so the
+daemon passes an explicit `--proxy-server` flag. It reads `GOLDER_X_PROXY`,
+falling back to `GOLDER_PROXY`, then `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`.
+The browser pane login flow applies the same proxy through a small wrapper
+around `kitty-browse`'s Chromium binary.
+
 ## TUI
 
 - `r` refresh the For You timeline

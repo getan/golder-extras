@@ -220,7 +220,11 @@ func login(ctx context.Context, state xcli.State, out io.Writer) error {
 	if browserpane.Available() {
 		handled, err := loginInPane(ctx, out,
 			func(ctx context.Context, url string) (loginPane, error) {
-				sess, err := browserpane.Open(ctx, browserpane.Options{URL: url, Name: "x-login"})
+				sess, err := browserpane.Open(ctx, browserpane.Options{
+					URL:   url,
+					Name:  "x-login",
+					Proxy: xcli.ChromeProxy(),
+				})
 				if err != nil {
 					return nil, err
 				}

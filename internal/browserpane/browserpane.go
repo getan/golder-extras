@@ -68,6 +68,9 @@ type Options struct {
 	// Chrome overrides the Chromium binary passed via -chrome. Empty uses
 	// KITTY_BROWSE_CHROME or kitty-browse's own default.
 	Chrome string
+	// Proxy, when set, is passed to Chromium as --proxy-server through a small
+	// wrapper script, because kitty-browse has no dedicated proxy flag.
+	Proxy string
 	// ProfileDir is a persistent Chromium profile. Empty creates a temporary
 	// one inside the pane's private directory and deletes it on Close.
 	ProfileDir string
@@ -144,6 +147,20 @@ func Open(ctx context.Context, opts Options) (*Session, error) {
 	workDir, err := os.MkdirTemp("", "gbp-")
 	if err != nil {
 		return nil, fmt.Errorf("create browser pane directory: %w", err)
+	}
+	if proxy := strings.TrimSpace(opts.Proxy); proxy != "" {
+		baseChrome := chrome
+		if baseChrome == "" {
+			baseChrome = findDefaultChrome()
+		}
+		if baseChrome != "" {
+			wrapper, wrapErr := writeChromeProxyWrapper(workDir, baseChrome, proxy)
+			if wrapErr != nil {
+				_ = os.RemoveAll(workDir)
+				return nil, wrapErr
+			}
+			chrome = wrapper
+		}
 	}
 	profileDir := strings.TrimSpace(opts.ProfileDir)
 	if profileDir == "" {
@@ -330,6 +347,51 @@ func resolveChrome(explicit string) (string, error) {
 		return "", fmt.Errorf("KITTY_BROWSE_CHROME %q: %w", v, err)
 	}
 	return p, nil
+}
+
+func findDefaultChrome() string {
+	candidates := []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"google-chrome",
+		"google-chrome-stable",
+		"chromium",
+		"chromium-browser",
+		"brave-browser",
+		"brave",
+		"microsoft-edge",
+	}
+	for _, candidate := range candidates {
+		if strings.ContainsRune(candidate, os.PathSeparator) {
+			if _, err := os.Stat(candidate); err == nil {
+				return candidate
+			}
+			continue
+		}
+		if p, err := exec.LookPath(candidate); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// writeChromeProxyWrapper writes an executable shim that launches Chrome with
+// --proxy-server while forwarding kitty-browse's own Chromium arguments.
+func writeChromeProxyWrapper(dir, chrome, proxy string) (string, error) {
+	if dir == "" || strings.TrimSpace(chrome) == "" || strings.TrimSpace(proxy) == "" {
+		return "", errors.New("chrome proxy wrapper requires dir, chrome and proxy")
+	}
+	shield := func(s string) string {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	path := filepath.Join(dir, "chrome-proxy.sh")
+	script := "#!/bin/sh\nexec " + shield(chrome) + " --proxy-server=" + shield(strings.TrimSpace(proxy)) + ` "$@"` + "\n"
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		return "", fmt.Errorf("write chrome proxy wrapper: %w", err)
+	}
+	return path, nil
 }
 
 // --- tuios socket protocol ---

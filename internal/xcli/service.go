@@ -84,6 +84,37 @@ func (s *Service) ensureBrowser(ctx context.Context) (*Browser, error) {
 	return b, nil
 }
 
+// ensureBrowserPage ensures a browser and a usable CDP page target. If page
+// setup fails with a connection error, the broken browser is dropped and a
+// fresh one is retried once so a stuck CDP WebSocket can self-heal.
+func (s *Service) ensureBrowserPage(ctx context.Context) (*Browser, error) {
+	return s.ensureBrowserPageWith(ctx, s.ensureBrowser)
+}
+
+func (s *Service) ensureBrowserPageWith(ctx context.Context, ensure func(context.Context) (*Browser, error)) (*Browser, error) {
+	b, err := ensure(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.ensurePage(ctx); err == nil {
+		return b, nil
+	} else if !isConnectionError(err) {
+		return nil, err
+	}
+	s.dropBrowser()
+	b, err = ensure(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.ensurePage(ctx); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return nil, err
+	}
+	return b, nil
+}
+
 // ensureBrowserHeaded ensures the visible Chrome window is available for
 // explicit interactive login. Normal daemon work uses headless Chrome.
 func (s *Service) ensureBrowserHeaded(ctx context.Context) (*Browser, error) {
@@ -198,7 +229,7 @@ func (s *Service) Post(ctx context.Context, text string, media []string) (Posted
 // headless browser when needed. The caller polls Status until the person
 // completes the login (including 2FA).
 func (s *Service) Login(ctx context.Context) (Status, error) {
-	b, err := s.ensureBrowserHeaded(ctx)
+	b, err := s.ensureBrowserPageWith(ctx, s.ensureBrowserHeaded)
 	if err != nil {
 		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
 	}

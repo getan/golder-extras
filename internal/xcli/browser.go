@@ -191,7 +191,30 @@ func (b *Browser) killChrome() {
 	clearDevToolsPort(b.profile)
 }
 
+// ChromeProxy returns the proxy server to pass to Chromium. On macOS Chromium
+// ignores HTTP(S)_PROXY environment variables, so the daemon must pass an
+// explicit --proxy-server flag; GOLDER_PROXY is how this workspace configures
+// that local proxy port.
+func ChromeProxy() string {
+	for _, key := range []string{
+		"GOLDER_X_PROXY",
+		"GOLDER_PROXY",
+		"HTTPS_PROXY", "https_proxy",
+		"HTTP_PROXY", "http_proxy",
+		"ALL_PROXY", "all_proxy",
+	} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func chromeLaunchArgs(profile string, headless bool) []string {
+	return chromeLaunchArgsWithProxy(profile, headless, ChromeProxy())
+}
+
+func chromeLaunchArgsWithProxy(profile string, headless bool, proxy string) []string {
 	args := []string{
 		"--remote-debugging-port=0",
 		"--user-data-dir=" + profile,
@@ -204,6 +227,9 @@ func chromeLaunchArgs(profile string, headless bool) []string {
 	}
 	if headless {
 		args = append(args, "--headless=new")
+	}
+	if proxy = strings.TrimSpace(proxy); proxy != "" {
+		args = append(args, "--proxy-server="+proxy)
 	}
 	return append(args, "about:blank")
 }
@@ -459,8 +485,8 @@ func (b *Browser) navigate(ctx context.Context, url string) error {
 	// Give the navigation a moment to commit before polling, otherwise an
 	// already-complete old document can satisfy the check immediately.
 	time.Sleep(300 * time.Millisecond)
-	deadline := time.Now().Add(12 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.Now().Add(20 * time.Second)
+	for {
 		raw, err := b.ws.send(ctx, "Runtime.evaluate",
 			map[string]any{"expression": "document.readyState + '|' + location.href", "returnByValue": true}, b.sessionID)
 		if err == nil {
@@ -471,14 +497,54 @@ func (b *Browser) navigate(ctx context.Context, url string) error {
 			}
 			if json.Unmarshal(raw, &out) == nil {
 				ready, href, ok := strings.Cut(out.Result.Value, "|")
-				if ok && ready == "complete" && strings.HasPrefix(href, "http") {
+				if ok && navigated(ready, href) {
 					return nil
 				}
 			}
 		}
-		time.Sleep(250 * time.Millisecond)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
 	}
 	return fmt.Errorf("page did not finish loading: %s", url)
+}
+
+// navigated reports whether an evaluated "readyState|href" value means the new
+// document committed to an http(s) URL. X's SPA can stay "interactive" for a
+// long time while resources load, so interactive is accepted once the URL is
+// no longer about:blank.
+func navigated(ready, href string) bool {
+	return (ready == "interactive" || ready == "complete") && strings.HasPrefix(href, "http")
+}
+
+func xURL(href string) bool {
+	return strings.HasPrefix(href, "https://x.com/") ||
+		strings.HasPrefix(href, "https://twitter.com/")
+}
+
+func (b *Browser) currentHref(ctx context.Context) string {
+	if b.ws == nil || b.sessionID == "" {
+		return ""
+	}
+	raw, err := b.ws.send(ctx, "Runtime.evaluate",
+		map[string]any{"expression": "location.href", "returnByValue": true}, b.sessionID)
+	if err != nil {
+		return ""
+	}
+	var out struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &out) != nil {
+		return ""
+	}
+	return out.Result.Value
 }
 
 // LoggedIn reports whether the profile has an X auth_token cookie. It is a
@@ -508,7 +574,13 @@ func (b *Browser) LoggedIn(ctx context.Context) (bool, error) {
 // Login opens X's login page in the owned browser window.
 func (b *Browser) Login(ctx context.Context) error {
 	if err := b.navigate(ctx, loginURL); err != nil {
-		return err
+		href := b.currentHref(ctx)
+		if !xURL(href) {
+			return err
+		}
+		if b.logf != nil {
+			b.logf("x: login page committed to %s but did not finish loading: %v", href, err)
+		}
 	}
 	b.activatePage(ctx)
 	return nil
