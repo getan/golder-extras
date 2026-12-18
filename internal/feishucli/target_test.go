@@ -55,11 +55,11 @@ func TestResolveChatByIDNameAndIndex(t *testing.T) {
 }
 
 func TestParseChatsStableID(t *testing.T) {
-	chats, err := ParseChats(`[{"id":" 7554237984129826817 ","name":"RAG产研群","preview":"","time":"","unread":2}]`)
+	chats, err := ParseChats(`[{"id":" 7554237984129826817 ","name":"RAG产研群","preview":"","time":"","unread":2,"muted":true}]`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(chats) != 1 || chats[0].ID != "7554237984129826817" || chats[0].Unread != 2 {
+	if len(chats) != 1 || chats[0].ID != "7554237984129826817" || chats[0].Unread != 2 || !chats[0].Muted {
 		t.Fatalf("chats = %+v", chats)
 	}
 }
@@ -103,6 +103,46 @@ func TestTUIChatCellUnreadMarker(t *testing.T) {
 	cell = m.chatCell(c, 1, 26)
 	if !strings.Contains(cell, "[99+]") {
 		t.Fatalf("large unread cell = %q", cell)
+	}
+}
+
+func TestTUIChatCellMutedUnreadAndChatMuteExtraction(t *testing.T) {
+	m := newTUI(context.Background(), State{})
+	m.width = 100
+	c := Chat{ID: "m", Index: 0, Name: "免打扰群", Unread: 5, Muted: true}
+	cell := m.chatCell(c, 1, 26)
+	if !strings.Contains(cell, "免打扰群") || !strings.Contains(cell, "[5]") {
+		t.Fatalf("muted cell = %q", cell)
+	}
+	for _, want := range []string{"muted", "neutral", "getComputedStyle", "backgroundColor"} {
+		if !strings.Contains(chatsJS, want) {
+			t.Errorf("chatsJS missing mute extraction detail %q", want)
+		}
+	}
+}
+
+func TestImageOpenArgs(t *testing.T) {
+	cases := []struct {
+		goos     string
+		wantName string
+	}{
+		{"darwin", "open"},
+		{"linux", "xdg-open"},
+		{"windows", "rundll32"},
+	}
+	for _, tc := range cases {
+		name, args := imageOpenArgs(tc.goos, "/tmp/pic.png")
+		if name != tc.wantName || len(args) == 0 || args[len(args)-1] != "/tmp/pic.png" {
+			t.Fatalf("imageOpenArgs(%q) = %q %v", tc.goos, name, args)
+		}
+	}
+}
+
+func TestTUIPreviewDoneMsgShowsOpenedPath(t *testing.T) {
+	m := newTUI(context.Background(), State{})
+	_, _ = m.Update(tuiPreviewDoneMsg{path: "/tmp/feishu-pic.png"})
+	if !strings.Contains(m.msg, "/tmp/feishu-pic.png") {
+		t.Fatalf("preview status = %q", m.msg)
 	}
 }
 

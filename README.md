@@ -275,13 +275,15 @@ typing filters the loaded conversations, Enter opens the selection, and Esc
 clears it. Opening a conversation shows the latest messages; the message pane
 has a proportional scrollbar and percentage when the history is taller than
 the pane. The conversation list refreshes in the background every few seconds
-and marks unread conversations with a red `[N]` badge and bold name; selection
+and marks normal unread conversations with a red `[N]` badge and bold name;
+muted conversations use a dim gray `[N]` badge without bold naming. Selection
 and the active conversation follow stable chat ids rather than list position.
 Images are not painted inline by default: each non-avatar image (message
 screenshots and emoji/sticker images) renders as a `[图片] [显示]` placeholder.
-`[`/`]` select one, and `o` or clicking the placeholder/`[显示]` opens it on
-demand with the Kitty graphics protocol (direct transmission works under
-Ghostty/TUIOS; `GOLDER_FEISHU_KITTY=1`/`0` overrides detection).
+`[`/`]` select one; `o` or clicking the placeholder/`[显示]` fetches the image,
+caches it as a PNG under the state directory, and opens it in the system image
+viewer on demand. The TUI never hands over the terminal, so keys and mouse
+stay responsive.
 The tenant messenger URL is required and never hard-coded: pass it once with
 `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` (saved
 0600 in the state directory) or set `GOLDER_FEISHU_URL`. `GOLDER_FEISHU_CHROME`

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -91,7 +92,8 @@ type tuiImageMsg struct {
 }
 
 type tuiPreviewDoneMsg struct {
-	er error
+	path string
+	er   error
 }
 
 // RunTUI starts the full-screen client.
@@ -314,7 +316,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.imagePaths[msg.url] = path
 		m.clearErr()
-		m.msg = "图片预览 · 按任意键返回"
+		m.msg = "正在打开图片…"
 		preview := m.preview
 		if preview == nil {
 			preview = launchImagePreview
@@ -326,7 +328,11 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.clearErr()
-		m.msg = "图片预览已关闭"
+		if msg.path != "" {
+			m.msg = "已打开图片: " + msg.path
+		} else {
+			m.msg = "已打开图片"
+		}
 		return m, nil
 	case tuiSentMsg:
 		if msg.er != nil {
@@ -957,13 +963,17 @@ func (m *TUI) chatCell(c Chat, visibleIndex, width int) string {
 		line = styleActive.Render(clipDisplay(prefix+name, width))
 	case active:
 		line = styleOpened.Render(clipDisplay(prefix+name, width))
-	case c.Unread > 0:
+	case c.Unread > 0 && !c.Muted:
 		line = styleTitle.Render(clipDisplay(prefix+name, width))
 	default:
 		line = clipDisplay(prefix+name, width)
 	}
 	if badge != "" {
-		line += " " + styleUnread.Render(badge)
+		if c.Muted {
+			line += " " + styleDim.Render(badge)
+		} else {
+			line += " " + styleUnread.Render(badge)
+		}
 	}
 	if preview != "" {
 		line += "  " + styleDim.Render(preview)
@@ -1209,7 +1219,7 @@ func (m *TUI) openImage(ref tuiImageRef) (tea.Model, tea.Cmd) {
 	}
 	if path := m.imagePaths[ref.URL]; path != "" {
 		if _, err := os.Stat(path); err == nil {
-			m.msg = "图片预览 · 按任意键返回"
+			m.msg = "正在打开图片…"
 			return m, preview(path)
 		}
 	}
@@ -1258,19 +1268,30 @@ func (m *TUI) storeImageFile(url string, res ImageResult) (string, error) {
 }
 
 func launchImagePreview(path string) tea.Cmd {
-	if !KittyGraphicsSupported() {
-		return func() tea.Msg {
-			return tuiPreviewDoneMsg{er: fmt.Errorf("当前终端不支持 Kitty 图形协议（可设置 GOLDER_FEISHU_KITTY=1 强制尝试）")}
+	return func() tea.Msg {
+		cmd := imageOpenCommand(path)
+		if err := cmd.Start(); err != nil {
+			return tuiPreviewDoneMsg{path: path, er: fmt.Errorf("打开图片失败: %w（文件: %s）", err, path)}
 		}
+		go func() { _ = cmd.Wait() }()
+		return tuiPreviewDoneMsg{path: path}
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return func() tea.Msg { return tuiPreviewDoneMsg{er: err} }
+}
+
+func imageOpenCommand(path string) *exec.Cmd {
+	name, args := imageOpenArgs(runtime.GOOS, path)
+	return exec.Command(name, args...)
+}
+
+func imageOpenArgs(goos, path string) (string, []string) {
+	switch goos {
+	case "darwin":
+		return "open", []string{path}
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", path}
+	default:
+		return "xdg-open", []string{path}
 	}
-	cmd := exec.Command(exe, "__image-preview", path)
-	return tea.ExecProcess(cmd, func(err error) tea.Msg {
-		return tuiPreviewDoneMsg{er: err}
-	})
 }
 
 func (m *TUI) messagePane(rightW, contentH int) ([]string, messageScrollInfo) {

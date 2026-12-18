@@ -171,9 +171,13 @@ const chatsJS = `(() => {
     const id = __fsChatID(el);
     const badge = __fsIn(el, ['sup[class*="badge"]', '[class*="badge"]', '[class*="unread"]', '[data-testid*="unread"]']);
     let unread = 0;
+    let muted = false;
     if (badge) {
       const m = ((badge.getAttribute('title') || '') + ' ' + __fsText(badge)).match(/\d+/);
       if (m) unread = parseInt(m[0], 10);
+      const cls = String(badge.className || '');
+      const bg = (getComputedStyle(badge).backgroundColor || '').replace(/\s+/g, '');
+      muted = /neutral/i.test(cls) || /badge-(?:gray|muted)/i.test(cls) || bg === 'rgb(95,95,95)' || bg === 'rgba(95,95,95,1)';
     }
     const name = __fsChatName(el);
     const texts = [];
@@ -185,7 +189,7 @@ const chatsJS = `(() => {
       if (t && !texts.includes(t)) texts.push(t);
     }
     const preview = texts.filter(t => t !== name).slice(0, 2).join(' ');
-    return {id, name, preview, unread, time: ''};
+    return {id, name, preview, unread, muted, time: ''};
   }).filter(c => c.name);
   return JSON.stringify(items);
 })()`
@@ -499,6 +503,7 @@ func ParseChats(raw string) ([]Chat, error) {
 		Preview string `json:"preview"`
 		Time    string `json:"time"`
 		Unread  int    `json:"unread"`
+		Muted   bool   `json:"muted"`
 	}
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
 		return nil, fmt.Errorf("decode chats: %w", err)
@@ -519,6 +524,7 @@ func ParseChats(raw string) ([]Chat, error) {
 			Preview: strings.TrimSpace(it.Preview),
 			Time:    strings.TrimSpace(it.Time),
 			Unread:  it.Unread,
+			Muted:   it.Muted,
 		})
 	}
 	return out, nil

@@ -11,6 +11,7 @@ type Chat struct {
 	Preview string `json:"preview,omitempty"`
 	Time    string `json:"time,omitempty"`
 	Unread  int    `json:"unread,omitempty"`
+	Muted   bool   `json:"muted,omitempty"`
 }
 
 // Message is one message row in the active conversation.
