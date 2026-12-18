@@ -428,6 +428,43 @@ func messageSnapshotJS(includeHidden bool) string {
     }
     return out;
   };
+  const normalizeURL = raw => {
+    let u = String(raw || '').trim();
+    if (!u) return '';
+    u = u.replace(/&amp;/g, '&');
+    if (u.startsWith('//')) u = 'https:' + u;
+    else if (u.startsWith('/')) {
+      try { u = new URL(u, location.origin).href; } catch (e) { u = (location.origin || '') + u; }
+    }
+    if (!/^https?:\/\//i.test(u)) return '';
+    return u;
+  };
+  const linksOf = root => {
+    if (!root) return [];
+    const out = [];
+    const seen = new Set();
+    const add = u => {
+      if (!u || seen.has(u)) return;
+      seen.add(u);
+      out.push(u);
+    };
+    for (const a of root.querySelectorAll('a[href], [data-href], [data-url], [data-link]')) {
+      if (a.closest && a.closest('[class*="avatar"], [class*="Avatar"]')) continue;
+      const raw = a.href || a.getAttribute('href') || a.getAttribute('data-href') || a.getAttribute('data-url') || a.getAttribute('data-link');
+      add(normalizeURL(raw));
+      if (out.length >= 10) return out;
+    }
+    const html = root.outerHTML || '';
+    const re = /https?:\/\/[^\s"'<>\\]+/gi;
+    const docPath = /(?:feishu\.cn|larksuite\.com)\/(?:docx|docs|wiki|sheets|base|file|drive|minutes|slides|mindnotes)\//i;
+    let m;
+    while ((m = re.exec(html)) && out.length < 10) {
+      const raw = m[0].replace(/&amp;/g, '&').replace(/[),.;]+$/, '');
+      if (!docPath.test(raw)) continue;
+      add(normalizeURL(raw));
+    }
+    return out;
+  };
   const timeRe = /^(?:昨天|前天|(?:星期|周)[一二三四五六日天])?\s*\d{1,2}:\d{2}(?::\d{2})?$|^\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}$/;
   let els = [...document.querySelectorAll('.js-message-item')];
   if (els.length) {` + mainFilter + `
@@ -473,6 +510,11 @@ func messageSnapshotJS(includeHidden bool) string {
     if (!body && images.length === 0) {
       const lines = textOf(el).split('\n').map(s => s.trim()).filter(Boolean);
       body = lines.filter(l => l !== sender && l !== time && l !== chatTitle && !timeRe.test(l)).join(' ');
+    }
+    const links = linksOf(el);
+    if (links.length) {
+      const missing = links.filter(u => !body.includes(u));
+      if (missing.length) body = body ? body + '\n' + missing.join('\n') : missing.join('\n');
     }
     if (!body && images.length === 0) continue;
     items.push({id: idOf(el), sender, time, text: body, self, images});

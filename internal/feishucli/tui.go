@@ -30,6 +30,7 @@ type TUI struct {
 
 	width, height   int
 	chats           []Chat
+	chatSeen        map[string]int
 	cursor          int
 	active          int
 	activeID        string
@@ -50,6 +51,8 @@ type TUI struct {
 	imageLoading    bool
 	imagePaths      map[string]string
 	preview         func(string) tea.Cmd
+	notify          func(title, body string)
+	cursorPos       *tuiCursorPosition
 	chatsRefreshing bool
 	err             error
 	errTicks        int
@@ -106,7 +109,10 @@ type tuiPreviewDoneMsg struct {
 // RunTUI starts the full-screen client.
 func RunTUI(ctx context.Context, state State) error {
 	m := newTUI(ctx, state)
-	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+	out := newTUIOutput(os.Stdout, m.cursorPos)
+	m.notify = out.Notify
+	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithOutput(out)).Run()
+	m.clearCursorPosition()
 	return err
 }
 
@@ -129,6 +135,7 @@ func newTUI(ctx context.Context, state State) *TUI {
 		imageCursor: -1,
 		imagePaths:  map[string]string{},
 		preview:     launchImagePreview,
+		cursorPos:   &tuiCursorPosition{},
 	}
 }
 
@@ -301,6 +308,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearErr()
 		m.chats = msg.res.Chats
+		m.resetChatSeen(m.chats)
 		m.chatsRefreshing = false
 		m.syncActive()
 		m.msg = fmt.Sprintf("已加载 %d 个会话", len(m.chats))
@@ -311,6 +319,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.er != nil {
 			return m, nil
 		}
+		m.notifyChatChanges(msg.res.Chats)
 		m.applyChats(msg.res.Chats)
 		return m, nil
 	case tuiMessagesMsg:
@@ -825,7 +834,7 @@ func (m *TUI) mouse(ev tea.MouseEvent) (tea.Model, tea.Cmd) {
 	if ev.Action != tea.MouseActionPress || ev.Button != tea.MouseButtonLeft {
 		return m, nil
 	}
-	inComposer := ev.Y >= composerTop && ev.Y < composerTop+composerHeight
+	inComposer := ev.Y >= composerTop && ev.Y < composerTop+composerHeight && ev.X > leftW
 	if inComposer {
 		if m.searching {
 			m.clearSearch()
@@ -945,6 +954,7 @@ var (
 
 func (m *TUI) View() string {
 	if m.width == 0 {
+		m.clearCursorPosition()
 		return "loading…"
 	}
 	var b strings.Builder
@@ -1060,6 +1070,7 @@ func (m *TUI) View() string {
 		b.WriteString(row + "\n")
 	}
 	b.WriteString(m.statusLine())
+	m.updateCursorPosition()
 	return padToHeight(b.String(), m.height)
 }
 
@@ -1068,9 +1079,9 @@ func (m *TUI) searchCell(width int) string {
 		return ""
 	}
 	if m.searching {
-		view := m.search.View()
+		view, _ := textInputDisplay(m.search)
 		if lipgloss.Width(view) > width {
-			view = clipDisplay("搜索 "+m.search.Value(), width)
+			view = clipDisplay(m.search.Prompt+m.search.Value(), width)
 		}
 		return padDisplay(view, width)
 	}
@@ -1223,8 +1234,17 @@ func (m *TUI) messageLinesWithImages(width int) ([]string, map[int]tuiImageLine)
 		}
 		lines = append(lines, headerStyle.Render(clipDisplay(head, width)))
 		if text := strings.TrimSpace(msg.Text); text != "" {
-			for _, l := range wrapDisplay(text, inner) {
-				lines = append(lines, "  "+l)
+			for _, rawLine := range strings.Split(text, "\n") {
+				line := strings.TrimSpace(rawLine)
+				if isClickableURL(line) {
+					for _, l := range wrapHyperlinkLines(line, inner) {
+						lines = append(lines, "  "+l)
+					}
+					continue
+				}
+				for _, l := range wrapDisplay(rawLine, inner) {
+					lines = append(lines, "  "+l)
+				}
 			}
 		}
 		for j := range msg.Images {
@@ -1569,41 +1589,53 @@ func (m *TUI) messagePane(rightW, contentH int) ([]string, messageScrollInfo) {
 }
 
 func (m *TUI) composerBox() []string {
-	width := m.width
+	_, _, _, leftW, rightW := m.layoutMetrics()
+	width := rightW
+	if width < 1 {
+		width = maxInt(m.width-leftW-1, 1)
+	}
+	var rows []string
 	if width < 4 {
-		return []string{
+		rows = []string{
 			clipDisplay("输入消息", maxInt(width, 1)),
 			clipDisplay("按 i 输入", maxInt(width, 1)),
 			strings.Repeat(" ", maxInt(width, 1)),
 		}
-	}
-	border := styleDim
-	if m.composing {
-		border = styleOpened
-	}
-	innerW := width - 2
-	label := " 输入消息 "
-	labelW := lipgloss.Width(label)
-	var top string
-	if width >= labelW+3 {
-		top = border.Render("╭─") + stylePaneTitle.Render(label) +
-			border.Render(strings.Repeat("─", width-labelW-3)+"╮")
 	} else {
-		top = border.Render("╭" + strings.Repeat("─", innerW) + "╮")
+		border := styleDim
+		if m.composing {
+			border = styleOpened
+		}
+		innerW := width - 2
+		label := " 输入消息 "
+		labelW := lipgloss.Width(label)
+		var top string
+		if width >= labelW+3 {
+			top = border.Render("╭─") + stylePaneTitle.Render(label) +
+				border.Render(strings.Repeat("─", width-labelW-3)+"╮")
+		} else {
+			top = border.Render("╭" + strings.Repeat("─", innerW) + "╮")
+		}
+		contentW := innerW - 2
+		if contentW < 1 {
+			contentW = innerW
+		}
+		content := m.composerText(contentW)
+		var mid string
+		if innerW >= 3 {
+			mid = border.Render("│") + " " + padDisplay(content, contentW) + " " + border.Render("│")
+		} else {
+			mid = border.Render("│") + padDisplay(content, innerW) + border.Render("│")
+		}
+		bottom := border.Render("╰" + strings.Repeat("─", innerW) + "╯")
+		rows = []string{top, mid, bottom}
 	}
-	contentW := innerW - 2
-	if contentW < 1 {
-		contentW = innerW
+	prefix := strings.Repeat(" ", maxInt(leftW, 0)) + styleDim.Render("│")
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, padDisplay(clipDisplay(prefix+row, m.width), m.width))
 	}
-	content := m.composerText(contentW)
-	var mid string
-	if innerW >= 3 {
-		mid = border.Render("│") + " " + padDisplay(content, contentW) + " " + border.Render("│")
-	} else {
-		mid = border.Render("│") + padDisplay(content, innerW) + border.Render("│")
-	}
-	bottom := border.Render("╰" + strings.Repeat("─", innerW) + "╯")
-	return []string{top, mid, bottom}
+	return out
 }
 
 func (m *TUI) composerText(width int) string {
@@ -1611,18 +1643,18 @@ func (m *TUI) composerText(width int) string {
 		width = 1
 	}
 	if m.composing {
-		view := m.input.View()
-		hint := "Enter 发送 · Esc 取消"
+		view, _ := textInputDisplay(m.input)
+		hint := composerSendHint
 		hintW := lipgloss.Width(hint)
 		if hintW+2 < width {
 			if lipgloss.Width(view) > width-hintW-2 {
-				view = clipDisplay("✎ "+m.input.Value(), maxInt(width-hintW-2, 1))
+				view = clipDisplay(m.input.Prompt+m.input.Value(), maxInt(width-hintW-2, 1))
 			}
 			gap := width - lipgloss.Width(view) - hintW
 			return view + strings.Repeat(" ", maxInt(gap, 1)) + styleDim.Render(hint)
 		}
 		if lipgloss.Width(view) > width {
-			return clipDisplay("✎ "+m.input.Value(), width)
+			return clipDisplay(m.input.Prompt+m.input.Value(), width)
 		}
 		return padDisplay(view, width)
 	}
@@ -1712,6 +1744,38 @@ func wrapDisplay(s string, n int) []string {
 		if line.Len() > 0 {
 			out = append(out, line.String())
 		}
+	}
+	return out
+}
+
+func isClickableURL(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+}
+
+func sanitizeHyperlinkURL(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// wrapHyperlinkLines wraps a URL into display-width chunks and wraps every
+// chunk with OSC 8 so it stays clickable even when it crosses lines.
+func wrapHyperlinkLines(rawURL string, width int) []string {
+	display := sanitizeHyperlinkURL(rawURL)
+	if display == "" {
+		return nil
+	}
+	target := sanitizeHyperlinkURL(rawURL)
+	segments := wrapDisplay(display, width)
+	out := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		out = append(out, "\x1b]8;;"+target+"\x07"+seg+"\x1b]8;;\x07")
 	}
 	return out
 }

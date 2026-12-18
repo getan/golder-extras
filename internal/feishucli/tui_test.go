@@ -163,7 +163,7 @@ func TestTUIMouseClicks(t *testing.T) {
 	m.cursor, m.loading = 0, false
 	m.searching = true
 	m.search.SetValue("abc")
-	_, _ = m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 5, Y: composerTop + 1})
+	_, _ = m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: leftW + 2, Y: composerTop + 1})
 	if !m.composing || !m.input.Focused() || m.searching || m.search.Value() != "" {
 		t.Fatalf("composer click: composing=%v focused=%v searching=%v query=%q",
 			m.composing, m.input.Focused(), m.searching, m.search.Value())
