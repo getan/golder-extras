@@ -179,7 +179,12 @@ func (b *Browser) attachMedia(ctx context.Context, media []string) error {
 		return fmt.Errorf("enable DOM: %w", err)
 	}
 	raw, err := b.ws.send(ctx, "Runtime.evaluate", map[string]any{
-		"expression":    `document.querySelector('[data-testid="fileInput"]') || document.querySelector('input[type="file"]')`,
+		"expression": `(() => {
+  const root = document.querySelector('[role="dialog"]') || document;
+  return root.querySelector('[data-testid="fileInput"]') ||
+    root.querySelector('input[type="file"]') ||
+    document.querySelector('input[type="file"]');
+})()`,
 		"objectGroup":   "x-media",
 		"returnByValue": false,
 	}, b.sessionID)
