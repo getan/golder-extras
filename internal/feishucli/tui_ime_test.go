@@ -3,6 +3,8 @@ package feishucli
 import (
 	"bytes"
 	"context"
+	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -42,6 +44,21 @@ func TestTUIOutputPositionsHardwareCursorAndSendsNotify(t *testing.T) {
 	out.Notify("a;b", "")
 	if got, want := buf.String(), "\x1b]777;notify;a b;收到新消息\x07"; got != want {
 		t.Fatalf("sanitized notify output = %q, want %q", got, want)
+	}
+}
+
+func TestTUIOutputSatisfiesBubbleTeaTermFile(t *testing.T) {
+	type termFile interface {
+		io.ReadWriteCloser
+		Fd() uintptr
+	}
+	out := newTUIOutput(os.Stdout, &tuiCursorPosition{})
+	f, ok := any(out).(termFile)
+	if !ok {
+		t.Fatal("*tuiOutput must satisfy Bubble Tea's term.File interface so WindowSizeMsg/resize works")
+	}
+	if got, want := f.Fd(), os.Stdout.Fd(); got != want {
+		t.Fatalf("Fd() = %d, want os.Stdout Fd %d", got, want)
 	}
 }
 

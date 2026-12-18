@@ -3,6 +3,7 @@ package feishucli
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 
@@ -50,19 +51,40 @@ func (p *tuiCursorPosition) position() (row, col int, active bool) {
 // After each frame we move the hidden hardware cursor back to the active
 // composer or search cursor so IME composition happens in place.
 type tuiOutput struct {
+	*os.File
 	out    io.Writer
 	cursor *tuiCursorPosition
 	mu     sync.Mutex
 }
 
+var _ interface {
+	io.ReadWriteCloser
+	Fd() uintptr
+} = (*tuiOutput)(nil)
+
 func newTUIOutput(out io.Writer, cursor *tuiCursorPosition) *tuiOutput {
-	return &tuiOutput{out: out, cursor: cursor}
+	w := &tuiOutput{out: out, cursor: cursor}
+	if f, ok := out.(*os.File); ok {
+		w.File = f
+	}
+	return w
+}
+
+func (w *tuiOutput) target() io.Writer {
+	if w.out != nil {
+		return w.out
+	}
+	if w.File != nil {
+		return w.File
+	}
+	return io.Discard
 }
 
 func (w *tuiOutput) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	n, err := w.out.Write(p)
+	out := w.target()
+	n, err := out.Write(p)
 	if err != nil {
 		return n, err
 	}
@@ -71,7 +93,7 @@ func (w *tuiOutput) Write(p []byte) (int, error) {
 	}
 	if w.cursor != nil {
 		if row, col, ok := w.cursor.position(); ok {
-			_, _ = fmt.Fprintf(w.out, "\x1b[%d;%dH", row+1, col+1)
+			_, _ = fmt.Fprintf(out, "\x1b[%d;%dH", row+1, col+1)
 		}
 	}
 	return n, nil
@@ -81,7 +103,7 @@ func (w *tuiOutput) Write(p []byte) (int, error) {
 // parses OSC 9/777/99 from pane output and turns them into notification events/
 // dock toasts.
 func (w *tuiOutput) Notify(title, body string) {
-	if w == nil || w.out == nil {
+	if w == nil {
 		return
 	}
 	title = sanitizeNotifyText(title, 64, false)
@@ -94,7 +116,7 @@ func (w *tuiOutput) Notify(title, body string) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_, _ = fmt.Fprintf(w.out, "\x1b]777;notify;%s;%s\x07", title, body)
+	_, _ = fmt.Fprintf(w.target(), "\x1b]777;notify;%s;%s\x07", title, body)
 }
 
 func sanitizeNotifyText(s string, maxRunes int, allowSemicolon bool) string {
