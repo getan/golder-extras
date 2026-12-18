@@ -24,16 +24,22 @@ const (
 )
 
 // ErrLoginRequired means the browser profile has no Xiaohongshu session.
-var ErrLoginRequired = errors.New("not logged in to Xiaohongshu: run `golder-xhs login` and finish in the browser window")
+var ErrLoginRequired = errors.New("not logged in to Xiaohongshu: run `golder-xhs login` and finish login")
 
-// Browser owns one headed Chrome process and one page target. It drives the
-// real browser over CDP so Xiaohongshu's dynamic x-s/x-t signing stays in the
-// page and never has to be reimplemented here.
+// Browser owns one Chrome process and one page target. Normal daemon work uses
+// headless Chrome in the background; explicit interactive-login fallback can
+// start a headed window. It drives the real browser over CDP so Xiaohongshu's
+// dynamic x-s/x-t signing stays in the page and never has to be reimplemented.
 type Browser struct {
 	state   State
 	profile string
 	chrome  string
 	logf    func(string, ...any)
+
+	headless          bool
+	userAgentOverride string
+	uaMetadata        *userAgentMetadata
+	uaMetaTried       bool
 
 	cmd   *exec.Cmd
 	owned bool
@@ -43,9 +49,20 @@ type Browser struct {
 	sessionID string
 }
 
-// NewBrowser reuses a Chrome left on the profile port, or starts a new headed
-// Chrome with its own persistent profile.
+// NewBrowser reuses a Chrome left on the profile port, or starts a new
+// headless Chrome with its own persistent profile. The daemon uses headless
+// Chrome for background work; interactive login fallback uses NewBrowserHeaded.
 func NewBrowser(ctx context.Context, state State, logf func(string, ...any)) (*Browser, error) {
+	return newBrowser(ctx, state, logf, true)
+}
+
+// NewBrowserHeaded starts or reuses a visible Chrome window for explicit
+// interactive login when a workspace browser pane is unavailable.
+func NewBrowserHeaded(ctx context.Context, state State, logf func(string, ...any)) (*Browser, error) {
+	return newBrowser(ctx, state, logf, false)
+}
+
+func newBrowser(ctx context.Context, state State, logf func(string, ...any), headless bool) (*Browser, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -57,16 +74,25 @@ func NewBrowser(ctx context.Context, state State, logf func(string, ...any)) (*B
 	if err := os.MkdirAll(profile, 0o700); err != nil {
 		return nil, fmt.Errorf("create Chrome profile: %w", err)
 	}
-	b := &Browser{state: state, profile: profile, chrome: chrome, logf: logf}
+	b := &Browser{state: state, profile: profile, chrome: chrome, logf: logf, headless: headless}
 	if ok, _ := b.reuse(ctx); ok {
-		logf("browser: reused Chrome on %s", profile)
+		b.readIdentity(ctx)
+		logf("browser: reused %s Chrome on %s", browserModeLabel(b.headless), profile)
 		return b, nil
 	}
-	if err := b.launch(ctx); err != nil {
+	if err := b.launch(ctx, headless); err != nil {
 		return nil, err
 	}
-	logf("browser: started %s with %s", chrome, profile)
+	b.readIdentity(ctx)
+	logf("browser: started %s (%s) with %s", chrome, browserModeLabel(headless), profile)
 	return b, nil
+}
+
+func browserModeLabel(headless bool) string {
+	if headless {
+		return "headless"
+	}
+	return "headed"
 }
 
 func (b *Browser) Profile() string { return b.profile }
@@ -86,29 +112,49 @@ func (b *Browser) reuse(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (b *Browser) launch(ctx context.Context) error {
+// readIdentity caches the browser's native identity so headless Chrome presents
+// the same User-Agent as regular desktop Chrome.
+func (b *Browser) readIdentity(ctx context.Context) {
+	if b.ws == nil {
+		return
+	}
+	ictx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var ver struct {
+		UserAgent string `json:"userAgent"`
+	}
+	if err := b.ws.call(ictx, "", "Browser.getVersion", nil, &ver); err != nil || ver.UserAgent == "" {
+		return
+	}
+	if !b.owned {
+		b.headless = strings.Contains(ver.UserAgent, "HeadlessChrome/")
+	}
+	if ua := pureUserAgent(ver.UserAgent); ua != ver.UserAgent {
+		b.userAgentOverride = ua
+	}
+}
+
+func pureUserAgent(userAgent string) string {
+	return strings.ReplaceAll(userAgent, "HeadlessChrome/", "Chrome/")
+}
+
+func (b *Browser) launch(ctx context.Context, headless bool) error {
 	logFile, err := os.OpenFile(b.state.Log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open Chrome log: %w", err)
 	}
 	defer logFile.Close()
 
-	cmd := exec.Command(b.chrome,
-		"--remote-debugging-port=0",
-		"--user-data-dir="+b.profile,
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-blink-features=AutomationControlled",
-		"--remote-allow-origins=*",
-		"--window-size=1280,900",
-		"about:blank",
-	)
+	cmd := exec.Command(b.chrome, chromeLaunchArgs(b.profile, headless)...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.Stdin = nil
+	clearDevToolsPort(b.profile)
+	resetChromeSession(b.profile)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start Chrome: %w", err)
 	}
 	b.cmd, b.owned = cmd, true
+	b.headless = headless
 
 	var port int
 	var path string
@@ -142,6 +188,61 @@ func (b *Browser) killChrome() {
 	_ = b.cmd.Process.Kill()
 	_ = b.cmd.Wait()
 	b.cmd = nil
+	clearDevToolsPort(b.profile)
+}
+
+func chromeLaunchArgs(profile string, headless bool) []string {
+	args := []string{
+		"--remote-debugging-port=0",
+		"--user-data-dir=" + profile,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--hide-crash-restore-bubble",
+		"--disable-blink-features=AutomationControlled",
+		"--remote-allow-origins=*",
+		"--window-size=1280,900",
+	}
+	if headless {
+		args = append(args, "--headless=new")
+	}
+	return append(args, "about:blank")
+}
+
+// clearDevToolsPort removes a leftover DevToolsActivePort file so a new Chrome
+// launch never connects to a stale port from a previous process.
+func clearDevToolsPort(profile string) {
+	_ = os.Remove(filepath.Join(profile, "DevToolsActivePort"))
+}
+
+// resetChromeSession deletes Chrome's saved session state and clears crashed
+// exit flags before a launch so stale restored tabs never shadow the new page.
+func resetChromeSession(profile string) {
+	defaultDir := filepath.Join(profile, "Default")
+	_ = os.RemoveAll(filepath.Join(defaultDir, "Sessions"))
+	for _, name := range []string{"Current Session", "Current Tabs", "Last Session", "Last Tabs"} {
+		_ = os.Remove(filepath.Join(defaultDir, name))
+	}
+	prefsPath := filepath.Join(defaultDir, "Preferences")
+	raw, err := os.ReadFile(prefsPath)
+	if err != nil {
+		return
+	}
+	var prefs map[string]any
+	if err := json.Unmarshal(raw, &prefs); err != nil {
+		return
+	}
+	prof, ok := prefs["profile"].(map[string]any)
+	if !ok {
+		prof = map[string]any{}
+	}
+	prof["exit_type"] = "Normal"
+	prof["exited_cleanly"] = true
+	prefs["profile"] = prof
+	out, err := json.Marshal(prefs)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(prefsPath, out, 0o600)
 }
 
 func findChrome() (string, error) {
@@ -226,7 +327,126 @@ func (b *Browser) ensurePage(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", method, err)
 		}
 	}
+	b.applyIdentity(ctx)
 	return nil
+}
+
+const readUserAgentMetadataJS = `(async () => {
+  const data = navigator.userAgentData;
+  if (!data || typeof data.getHighEntropyValues !== 'function') return null;
+  try {
+    const value = await data.getHighEntropyValues([
+      'architecture', 'bitness', 'formFactors', 'fullVersionList',
+      'model', 'platformVersion', 'wow64'
+    ]);
+    return {
+      brands: value.brands,
+      fullVersionList: value.fullVersionList,
+      platform: value.platform,
+      platformVersion: value.platformVersion,
+      architecture: value.architecture,
+      model: value.model,
+      mobile: value.mobile,
+      bitness: value.bitness,
+      wow64: value.wow64,
+      formFactors: value.formFactors
+    };
+  } catch (_) {
+    return null;
+  }
+})()`
+
+type userAgentBrand struct {
+	Brand   string `json:"brand"`
+	Version string `json:"version"`
+}
+
+type userAgentMetadata struct {
+	Brands          []userAgentBrand `json:"brands"`
+	FullVersionList []userAgentBrand `json:"fullVersionList,omitempty"`
+	Platform        string           `json:"platform"`
+	PlatformVersion string           `json:"platformVersion,omitempty"`
+	Architecture    string           `json:"architecture,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	Mobile          bool             `json:"mobile"`
+	Bitness         string           `json:"bitness,omitempty"`
+	Wow64           bool             `json:"wow64,omitempty"`
+	FormFactors     []string         `json:"formFactors,omitempty"`
+}
+
+func (b *Browser) eval(ctx context.Context, expr string) (json.RawMessage, error) {
+	raw, err := b.ws.send(ctx, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+		"awaitPromise":  true,
+	}, b.sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Result struct {
+			Value     json.RawMessage `json:"value"`
+			Exception *struct {
+				Text        string `json:"text"`
+				Description string `json:"description"`
+			} `json:"exceptionDetails"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if out.Result.Exception != nil {
+		msg := out.Result.Exception.Description
+		if msg == "" {
+			msg = out.Result.Exception.Text
+		}
+		return nil, fmt.Errorf("page script failed: %s", msg)
+	}
+	return out.Result.Value, nil
+}
+
+// applyIdentity removes only Chromium's headless UA token from the attached
+// target. It is best-effort so absent Client Hints support never breaks page
+// automation.
+func (b *Browser) applyIdentity(ctx context.Context) {
+	if b.userAgentOverride == "" {
+		return
+	}
+	params := map[string]any{"userAgent": b.userAgentOverride}
+	if !b.uaMetaTried {
+		b.uaMetaTried = true
+		raw, err := b.eval(ctx, readUserAgentMetadataJS)
+		if err == nil && len(raw) > 0 && string(raw) != "null" {
+			var meta userAgentMetadata
+			if json.Unmarshal(raw, &meta) == nil && len(meta.Brands) > 0 && meta.Platform != "" {
+				meta.Brands = cleanUserAgentBrands(meta.Brands)
+				meta.FullVersionList = cleanUserAgentBrands(meta.FullVersionList)
+				b.uaMetadata = &meta
+			}
+		}
+	}
+	if b.uaMetadata != nil {
+		params["userAgentMetadata"] = b.uaMetadata
+	}
+	if err := b.ws.call(ctx, b.sessionID, "Emulation.setUserAgentOverride", params, nil); err != nil {
+		b.logf("browser: set user agent override: %v", err)
+	}
+}
+
+func cleanUserAgentBrands(in []userAgentBrand) []userAgentBrand {
+	out := make([]userAgentBrand, 0, len(in))
+	seen := make(map[userAgentBrand]bool, len(in))
+	for _, brand := range in {
+		if brand.Brand == "HeadlessChrome" {
+			brand.Brand = "Chromium"
+		}
+		if brand.Brand == "" || seen[brand] {
+			continue
+		}
+		seen[brand] = true
+		out = append(out, brand)
+	}
+	return out
 }
 
 func (b *Browser) navigate(ctx context.Context, url string) error {
@@ -284,7 +504,71 @@ func (b *Browser) LoggedIn(ctx context.Context) (bool, error) {
 
 // Login opens Xiaohongshu's login page in the owned browser window.
 func (b *Browser) Login(ctx context.Context) error {
-	return b.navigate(ctx, loginURL)
+	if err := b.navigate(ctx, loginURL); err != nil {
+		return err
+	}
+	b.activatePage(ctx)
+	return nil
+}
+
+func (b *Browser) activatePage(ctx context.Context) {
+	if b.headless || b.ws == nil || b.sessionID == "" {
+		return
+	}
+	_ = b.ws.call(ctx, "", "Target.activateTarget", map[string]any{"targetId": b.targetID}, nil)
+	_ = b.ws.call(ctx, b.sessionID, "Page.bringToFront", nil, nil)
+}
+
+func browserCookieParams(cookies []BrowserCookie) []map[string]any {
+	params := make([]map[string]any, 0, len(cookies))
+	for _, c := range cookies {
+		name := strings.TrimSpace(c.Name)
+		domain := strings.TrimSpace(c.Domain)
+		if name == "" || domain == "" {
+			continue
+		}
+		path := strings.TrimSpace(c.Path)
+		if path == "" {
+			path = "/"
+		}
+		cookie := map[string]any{
+			"name":     name,
+			"value":    c.Value,
+			"domain":   domain,
+			"path":     path,
+			"secure":   c.Secure,
+			"httpOnly": c.HTTPOnly,
+		}
+		if c.SameSite != "" {
+			cookie["sameSite"] = c.SameSite
+		}
+		if !c.Session && c.Expires > 0 {
+			cookie["expires"] = c.Expires
+		}
+		params = append(params, cookie)
+	}
+	return params
+}
+
+// ImportCookies copies cookies exported from an interactive browser pane into
+// this browser's profile, then navigates to the explore page so the page
+// reloads with the imported session.
+func (b *Browser) ImportCookies(ctx context.Context, cookies []BrowserCookie) error {
+	if len(cookies) == 0 {
+		return errors.New("no cookies to import")
+	}
+	params := browserCookieParams(cookies)
+	if len(params) == 0 {
+		return errors.New("no valid cookies to import")
+	}
+	if err := b.ensurePage(ctx); err != nil {
+		return err
+	}
+	if err := b.ws.call(ctx, b.sessionID, "Network.setCookies",
+		map[string]any{"cookies": params}, nil); err != nil {
+		return fmt.Errorf("set imported cookies: %w", err)
+	}
+	return b.navigate(ctx, exploreURL)
 }
 
 // Open navigates the timeline tab to one Xiaohongshu URL.

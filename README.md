@@ -127,6 +127,18 @@ go build -o ~/.local/bin/golder-xueqiu  ./xueqiu/cmd/golder-xueqiu
 go build -o ~/.local/bin/golder-weibo   ./weibo/cmd/golder-weibo
 ```
 
+### Browser pane login dependency (`kitty-browse`)
+
+`golder-x login`, `golder-xhs login` and `golder-feishu login` prefer a
+disposable visible browser pane inside the current tuios workspace. This mode
+requires the external **`kitty-browse` binary on `PATH`** (it is not built or
+shipped by this repository) and a tuios workspace environment
+(`TUIOS_SOCKET` and `TUIOS_SESSION` set by the surrounding pane). If
+`kitty-browse` is missing or no workspace pane is available, login falls back to
+a standalone headed Chrome/Chromium window. The daemon itself still runs
+headless Chrome in the background after login. `KITTY_BROWSE_CHROME` can
+override the browser binary used by the pane.
+
 ### First run
 
 Each program has a one-command first run. They install side by side and share no
@@ -217,14 +229,19 @@ Bilibili video is a separate 投稿 upload flow, not a dynamic attachment.
 **X**
 
 ```sh
-golder-x login   # opens a headed Chrome/Chromium window; finish login and 2FA
+golder-x login   # opens a workspace browser pane; finish login and 2FA; pane closes
 golder-x up
 ```
 
-The daemon owns a dedicated browser profile (`chrome-profile/` under the state
-directory), captures `HomeTimeline` GraphQL responses while the real page
-scrolls, and renders the For You feed in the TUI. `r` refreshes, `l` reopens the
-login page, `enter` opens the selected post in the browser, and `j`/`k` move.
+`golder-x login` opens a disposable browser pane in the current workspace
+(requiring `kitty-browse` on `PATH`; it falls back to a headed Chrome/Chromium
+window when the pane is unavailable); after you finish login and 2FA it imports
+the session into the daemon's profile and closes the pane automatically. The
+daemon runs headless Chrome with a dedicated browser profile (`chrome-profile/`
+under the state directory), captures
+`HomeTimeline` GraphQL responses while the real page scrolls, and renders the
+For You feed in the TUI. `r` refreshes, `l` reopens the login page, `enter` opens
+the selected post in the browser, and `j`/`k` move.
 `p` opens a text composer in the TUI (Enter posts, Esc cancels);
 `golder-x post <text> [-media a.jpg,b.mp4]` posts from the CLI with local images
 or video. MCP exposes `x_post` with the same `media` array; it returns a
@@ -235,12 +252,17 @@ binary.
 **Xiaohongshu**
 
 ```sh
-golder-xhs login   # opens a headed Chrome/Chromium window; scan the QR code
+golder-xhs login   # opens a workspace browser pane; scan the QR code; pane closes
 golder-xhs up
 ```
 
-The daemon owns a dedicated browser profile (`chrome-profile/` under the state
-directory) for the logged-in cookies, captures the explore/homefeed and search
+`golder-xhs login` opens a disposable browser pane in the current workspace
+(requiring `kitty-browse` on `PATH`; it falls back to a headed Chrome/Chromium
+window when the pane is unavailable); after you scan the QR code or finish
+phone login it imports the session into the daemon's profile and closes the
+pane automatically. The daemon runs headless Chrome with a dedicated browser
+profile (`chrome-profile/` under the state directory) for the logged-in cookies,
+captures the explore/homefeed and search
 API responses while the real page scrolls, and renders the notes in the TUI.
 `r` refreshes, `/` searches, `l` reopens the login page, `enter` opens the
 selected note, and `j`/`k` move. `golder-xhs post -title <title> -media a.jpg,b.png [desc]`
@@ -261,9 +283,10 @@ golder-feishu up
 The daemon runs headless Chrome in the background with a dedicated browser
 profile (`chrome-profile/` under the state directory) and drives the real
 Feishu web messenger over CDP. `login` opens a visible browser pane in the
-current tuios workspace for the QR/password step (falling back to a headed
-Chrome window when no pane is available), then imports the session cookies
-into the daemon profile. It reads the visible conversation list and messages
+current tuios workspace for the QR/password step (requiring `kitty-browse` on
+`PATH`; falling back to a headed Chrome window when the pane is unavailable),
+then imports the session cookies into the daemon profile. It reads the visible
+conversation list and messages
 from the page DOM and sends messages by typing into the composer and pressing
 Enter, so the web client's own session and protocol do the work. `j`/`k` move
 conversations, `enter` opens one, `i` focuses the always-visible message input
@@ -469,9 +492,9 @@ Each program keeps its state under `~/.local/state/golder-<program>/`, mode
 The layout is the same in every directory: the session credential
 (`session.json` for Telegram, `cookies.json` for the others), `daemon.sock`,
 `daemon.token`, `daemon.pid` and `daemon.log`. Telegram also keeps downloaded
-attachments in `media/`. X keeps its logged-in browser in `chrome-profile/`
-instead of a session file; Xiaohongshu and Feishu use the same `chrome-profile/`
-scheme.
+attachments in `media/`. X, Xiaohongshu and Feishu keep their logged-in session
+in a persistent `chrome-profile/` instead of a session file; their daemons run
+headless Chrome in the background.
 Nothing is committed, and credentials stay owner-only.
 
 For Telegram specifically there is no push subscription: the daemon reads

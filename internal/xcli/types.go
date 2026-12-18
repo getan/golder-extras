@@ -53,3 +53,17 @@ type Status struct {
 	PostCount   int    `json:"post_count,omitempty"`
 	LastFetched string `json:"last_fetched,omitempty"`
 }
+
+// BrowserCookie is one Chromium cookie exported from an interactive browser
+// pane and imported into the daemon's persistent X Chrome profile.
+type BrowserCookie struct {
+	Name     string  `json:"name"`
+	Value    string  `json:"value"`
+	Domain   string  `json:"domain"`
+	Path     string  `json:"path"`
+	Expires  float64 `json:"expires,omitempty"`
+	HTTPOnly bool    `json:"httpOnly,omitempty"`
+	Secure   bool    `json:"secure,omitempty"`
+	Session  bool    `json:"session,omitempty"`
+	SameSite string  `json:"sameSite,omitempty"`
+}

@@ -7,8 +7,11 @@ is involved.
 
 Normal daemon work runs Chrome headless in the background. `golder-feishu
 login` opens a visible browser pane inside the current tuios workspace for the
-QR/password step and imports the resulting cookies into the daemon profile; it
-falls back to a visible Chrome window when no workspace pane is available.
+QR/password step. Pane mode requires the external **`kitty-browse` binary on
+`PATH`** and the `TUIOS_SOCKET`/`TUIOS_SESSION` environment from the surrounding
+tuios pane; it imports the resulting cookies into the daemon profile and closes
+the pane automatically, falling back to a visible Chrome window when the pane
+cannot be opened (for example when `kitty-browse` is missing).
 
 ## First run
 
@@ -19,7 +22,8 @@ golder-feishu up
 
 The tenant messenger URL is never hard-coded: pass it once with `-url` (saved
 0600 under the state directory) or set `GOLDER_FEISHU_URL` in the environment.
-`GOLDER_FEISHU_CHROME` overrides the browser binary.
+`GOLDER_FEISHU_CHROME` overrides the browser binary, and `KITTY_BROWSE_CHROME`
+overrides the browser used by the pane.
 
 ## TUI
 

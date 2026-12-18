@@ -6,8 +6,9 @@ import (
 	"testing"
 )
 
-// TestBrowserLiveSmoke launches a real Chromium-family browser and checks the
-// CDP handshake and cookie query. It is opt-in because it opens a window.
+// TestBrowserLiveSmoke launches a real headless Chromium-family browser and
+// checks the CDP handshake and cookie query. It is opt-in because it starts a
+// browser process.
 func TestBrowserLiveSmoke(t *testing.T) {
 	if os.Getenv("GOLDER_X_LIVE") != "1" {
 		t.Skip("set GOLDER_X_LIVE=1 to launch a real browser")
@@ -28,6 +29,9 @@ func TestBrowserLiveSmoke(t *testing.T) {
 		t.Fatalf("NewBrowser: %v", err)
 	}
 	defer b.Close()
+	if !b.headless {
+		t.Fatal("NewBrowser must launch headless Chrome")
+	}
 	logged, err := b.LoggedIn(context.Background())
 	if err != nil {
 		t.Fatalf("LoggedIn: %v", err)

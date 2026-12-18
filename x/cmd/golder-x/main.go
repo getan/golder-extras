@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/getan/golder-extras/internal/browserpane"
 	"github.com/getan/golder-extras/internal/daemon"
 	"github.com/getan/golder-extras/internal/xcli"
 )
@@ -180,6 +181,22 @@ func run(args []string, out, errOut io.Writer) error {
 	}
 }
 
+const (
+	xLoginURL   = "https://x.com/login"
+	xAuthCookie = "auth_token"
+)
+
+var (
+	loginPollInterval = 2 * time.Second
+	xLoginTimeout     = 10 * time.Minute
+)
+
+// loginPane is the subset of a browserpane.Session used by interactive login.
+type loginPane interface {
+	Cookies(ctx context.Context) ([]browserpane.Cookie, error)
+	Close(ctx context.Context) error
+}
+
 func login(ctx context.Context, state xcli.State, out io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -200,18 +217,132 @@ func login(ctx context.Context, state xcli.State, out io.Writer) error {
 		fmt.Fprintln(out, "已登录 X。")
 		return nil
 	}
+	if browserpane.Available() {
+		handled, err := loginInPane(ctx, out,
+			func(ctx context.Context, url string) (loginPane, error) {
+				sess, err := browserpane.Open(ctx, browserpane.Options{URL: url, Name: "x-login"})
+				if err != nil {
+					return nil, err
+				}
+				return sess, nil
+			},
+			func(ctx context.Context, cookies []browserpane.Cookie) (xcli.Status, error) {
+				return syncXCookies(ctx, state, cookies)
+			})
+		if handled {
+			return err
+		}
+	}
+	return chromeLogin(ctx, state, out)
+}
+
+// loginInPane opens a visible browser pane, waits for X's auth_token cookie,
+// imports the cookies into the daemon's browser and closes the pane. handled is
+// false when the pane cannot be opened and the caller should fall back to a
+// standalone Chrome window.
+func loginInPane(
+	ctx context.Context,
+	out io.Writer,
+	open func(context.Context, string) (loginPane, error),
+	syncCookies func(context.Context, []browserpane.Cookie) (xcli.Status, error),
+) (bool, error) {
+	pane, err := open(ctx, xLoginURL)
+	if err != nil {
+		if ctx.Err() != nil {
+			return true, nil
+		}
+		fmt.Fprintf(out, "无法打开浏览器面板（%v），改用独立 Chrome 窗口。\n", err)
+		return false, nil
+	}
+	defer func() {
+		if closeErr := pane.Close(context.Background()); closeErr != nil {
+			fmt.Fprintf(out, "关闭浏览器面板时出错: %v\n", closeErr)
+		}
+	}()
+	fmt.Fprintln(out, "已在当前工作区打开 X 登录面板，请在面板内完成登录（包括 2FA）。")
+	fmt.Fprintln(out, "登录完成后会自动检测并同步会话；也可以随时按 Ctrl-C 关闭面板。")
+	deadline := time.Now().Add(xLoginTimeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return true, nil
+		case <-time.After(loginPollInterval):
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		cookies, cookiesErr := pane.Cookies(ctx)
+		if cookiesErr != nil {
+			if ctx.Err() != nil {
+				return true, nil
+			}
+			continue
+		}
+		if !hasPaneCookie(cookies, xAuthCookie) {
+			continue
+		}
+		if _, syncErr := syncCookies(ctx, cookies); syncErr != nil {
+			if ctx.Err() != nil {
+				return true, nil
+			}
+			return true, fmt.Errorf("同步 X 登录状态到后台浏览器失败: %w", syncErr)
+		}
+		fmt.Fprintln(out, "已检测到 X 登录状态。")
+		fmt.Fprintln(out, "登录会话已同步到后台浏览器。")
+		return true, nil
+	}
+	return true, fmt.Errorf("等待 X 登录超时（10 分钟）；请重新运行 golder-x login")
+}
+
+func hasPaneCookie(cookies []browserpane.Cookie, name string) bool {
+	for _, c := range cookies {
+		if c.Name == name && c.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func browserCookiesFromPane(cookies []browserpane.Cookie) []xcli.BrowserCookie {
+	converted := make([]xcli.BrowserCookie, 0, len(cookies))
+	for _, c := range cookies {
+		converted = append(converted, xcli.BrowserCookie{
+			Name:     c.Name,
+			Value:    c.Value,
+			Domain:   c.Domain,
+			Path:     c.Path,
+			Expires:  c.Expires,
+			HTTPOnly: c.HTTPOnly,
+			Secure:   c.Secure,
+			Session:  c.Session,
+			SameSite: c.SameSite,
+		})
+	}
+	return converted
+}
+
+func syncXCookies(ctx context.Context, state xcli.State, cookies []browserpane.Cookie) (xcli.Status, error) {
+	var st xcli.Status
+	if err := xcli.CallOnce(ctx, state, "import_cookies",
+		map[string]any{"cookies": browserCookiesFromPane(cookies)}, &st); err != nil {
+		return st, err
+	}
+	return st, nil
+}
+
+func chromeLogin(ctx context.Context, state xcli.State, out io.Writer) error {
 	var opened xcli.Status
 	if err := xcli.CallOnce(ctx, state, "login", nil, &opened); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "浏览器已打开 X 登录页，请在弹出的 Chrome 窗口完成登录（包括 2FA）。")
 	fmt.Fprintln(out, "登录完成后会自动检测；也可以随时按 Ctrl-C 停止等待。")
-	deadline := time.Now().Add(10 * time.Minute)
+	deadline := time.Now().Add(xLoginTimeout)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(2 * time.Second):
+		case <-time.After(loginPollInterval):
 		}
 		var cur xcli.Status
 		if err := xcli.CallOnce(ctx, state, "status", nil, &cur); err != nil {
@@ -368,7 +499,7 @@ func usage(out io.Writer) {
 
   golder-x up            start the daemon, then open the TUI
   golder-x ui            attach to a running daemon
-  golder-x login         open Chrome to log in to X
+  golder-x login         log in to X in a workspace browser pane
   golder-x home          print the For You timeline
   golder-x open <url>    open one X post in the browser
   golder-x post <text> [-media a.jpg,b.mp4]  publish a post (confirmed in this CLI)
@@ -381,8 +512,9 @@ func usage(out io.Writer) {
   golder-x print-config  print a [mcp.servers.x] table
   golder-x mcp           run the stdio MCP server
 
-The daemon owns a dedicated headed Chrome profile under the state directory.
-Run golder-x login once, then golder-x up renders the For You timeline from
-GraphQL responses captured while the real page scrolls. TUI: r refresh, l login,
-enter opens the selected post, j/k move, q exits.`)
+The daemon runs headless Chrome with a dedicated profile under the state directory.
+Run golder-x login once to open a disposable workspace browser pane (falling back
+to a headed Chrome window when no pane is available), then golder-x up renders
+the For You timeline from GraphQL responses captured while the real page scrolls.
+TUI: r refresh, l login, enter opens the selected post, j/k move, q exits.`)
 }

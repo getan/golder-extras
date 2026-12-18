@@ -39,6 +39,16 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			return svc.Status(ctx), nil
 		case "login":
 			return svc.Login(ctx)
+		case "import_cookies":
+			var p importCookiesParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			st, err := svc.ImportCookies(ctx, p.Cookies)
+			if err != nil {
+				logf("import_cookies: %v", err)
+			}
+			return st, err
 		case "confirmations":
 			out := confirm.Pending()
 			if out == nil {
@@ -139,6 +149,10 @@ type postParams struct {
 type confirmParams struct {
 	ID      string `json:"id"`
 	Approve bool   `json:"approve"`
+}
+
+type importCookiesParams struct {
+	Cookies []BrowserCookie `json:"cookies"`
 }
 
 func postSummary(text string, media []string) string {

@@ -6,13 +6,20 @@ can also be driven by Golder over MCP.
 ## First run
 
 ```sh
-golder-xhs login   # opens a dedicated headed Chrome/Chromium profile; scan the QR code
+golder-xhs login   # opens a workspace browser pane; scan the QR code; pane closes
 golder-xhs up
 ```
 
-`login` waits for the `web_session` cookie (up to ten minutes). The daemon owns
-`chrome-profile/` under `~/.local/state/golder-xhs/`; `GOLDER_XHS_CHROME`
-overrides the browser binary.
+`login` opens a disposable browser pane in the current tuios workspace. Pane
+mode requires the external **`kitty-browse` binary on `PATH`** and the
+`TUIOS_SOCKET`/`TUIOS_SESSION` environment from the surrounding tuios pane; if
+the pane cannot be opened (for example `kitty-browse` is missing), `login`
+falls back to a dedicated headed Chrome/Chromium window. It waits for the
+`web_session` cookie (up to ten minutes), imports the session into the daemon's
+headless browser profile, and closes the pane automatically. The daemon runs
+headless Chrome and owns `chrome-profile/` under `~/.local/state/golder-xhs/`;
+`GOLDER_XHS_CHROME` overrides the browser binary, and `KITTY_BROWSE_CHROME`
+overrides the browser used by the pane.
 
 ## TUI
 

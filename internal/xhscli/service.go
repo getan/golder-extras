@@ -84,6 +84,30 @@ func (s *Service) ensureBrowser(ctx context.Context) (*Browser, error) {
 	return b, nil
 }
 
+// ensureBrowserHeaded ensures the visible Chrome window is available for
+// explicit interactive login. Normal daemon work uses headless Chrome.
+func (s *Service) ensureBrowserHeaded(ctx context.Context) (*Browser, error) {
+	if s.browser != nil && !s.browser.headless {
+		return s.browser, nil
+	}
+	if s.browser != nil {
+		s.dropBrowser()
+	}
+	b, err := NewBrowserHeaded(ctx, s.state, s.logf)
+	if err == nil && b.headless {
+		// A leftover headless process was reused; relaunch a visible window.
+		_ = b.Close()
+		b, err = NewBrowserHeaded(ctx, s.state, s.logf)
+	}
+	if err != nil {
+		s.browserErr = err.Error()
+		return nil, fmt.Errorf("start the Xiaohongshu browser: %w", err)
+	}
+	s.browser = b
+	s.browserErr = ""
+	return b, nil
+}
+
 func (s *Service) dropBrowser() {
 	if s.browser != nil {
 		_ = s.browser.Close()
@@ -143,10 +167,11 @@ func (s *Service) Post(ctx context.Context, title, desc string, media []string) 
 	return posted, nil
 }
 
-// Login opens the Xiaohongshu login page in the owned Chrome window. The
-// caller polls Status until the person completes the login (including QR scan).
+// Login opens the Xiaohongshu login page in an owned visible Chrome window,
+// replacing a headless browser when needed. The caller polls Status until the
+// person completes the login (including QR scan).
 func (s *Service) Login(ctx context.Context) (Status, error) {
-	b, err := s.ensureBrowser(ctx)
+	b, err := s.ensureBrowserHeaded(ctx)
 	if err != nil {
 		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
 	}
@@ -155,6 +180,35 @@ func (s *Service) Login(ctx context.Context) (Status, error) {
 			s.dropBrowser()
 		}
 		return s.Status(ctx), err
+	}
+	return s.Status(ctx), nil
+}
+
+// ImportCookies copies cookies exported from an interactive browser pane into
+// the owned Chrome profile and verifies the imported Xiaohongshu session.
+func (s *Service) ImportCookies(ctx context.Context, cookies []BrowserCookie) (Status, error) {
+	if len(cookies) == 0 {
+		return s.Status(ctx), fmt.Errorf("no cookies to import")
+	}
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Status{Profile: s.profilePath(), BrowserErr: s.browserErr}, err
+	}
+	if err := b.ImportCookies(ctx, cookies); err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), err
+	}
+	logged, err := b.LoggedIn(ctx)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return s.Status(ctx), err
+	}
+	if !logged {
+		return s.Status(ctx), fmt.Errorf("verify imported Xiaohongshu session: not logged in")
 	}
 	return s.Status(ctx), nil
 }
