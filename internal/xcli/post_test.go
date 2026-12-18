@@ -2,6 +2,7 @@ package xcli
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,28 @@ func TestIsCreateTweetResponse(t *testing.T) {
 	}
 	if isCreateTweetResponse("https://x.com/i/api/graphql/abc/HomeTimeline") {
 		t.Fatal("HomeTimeline URL must not match")
+	}
+}
+
+func TestParsePausedCreateTweet(t *testing.T) {
+	params := json.RawMessage(`{"requestId":"job-1","request":{"url":"https://x.com/i/api/graphql/abc/CreateTweet","method":"POST"},"responseStatusCode":200}`)
+	got, ok := parsePausedCreateTweet(params)
+	if !ok || got.RequestID != "job-1" || got.Status != 200 {
+		t.Fatalf("paused CreateTweet = %+v ok=%v", got, ok)
+	}
+	if _, ok := parsePausedCreateTweet(json.RawMessage(`{"requestId":"job-2","request":{"url":"https://x.com/i/api/graphql/abc/HomeTimeline"}}`)); ok {
+		t.Fatal("HomeTimeline must not match paused CreateTweet")
+	}
+}
+
+func TestDecodeCDPBody(t *testing.T) {
+	data, ok, err := decodeCDPBody(json.RawMessage(`{"body":"{\"a\":1}"}`))
+	if err != nil || !ok || string(data) != `{"a":1}` {
+		t.Fatalf("plain body = %q ok=%v err=%v", data, ok, err)
+	}
+	data, ok, err = decodeCDPBody(json.RawMessage(`{"body":"aGVsbG8=","base64Encoded":true}`))
+	if err != nil || !ok || string(data) != "hello" {
+		t.Fatalf("base64 body = %q ok=%v err=%v", data, ok, err)
 	}
 }
 

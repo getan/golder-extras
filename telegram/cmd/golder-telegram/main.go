@@ -70,7 +70,7 @@ func run(args []string, out, errOut io.Writer) error {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
 	statePath := *stateDir
-	if statePath == "" && command != "mcp" && command != "print-config" {
+	if statePath == "" && command != "print-config" {
 		if shared, ok, err := tgcli.SharedStateDir(); err != nil {
 			return err
 		} else if ok {

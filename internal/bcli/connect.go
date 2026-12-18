@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/getan/golder-extras/internal/daemon"
+	"github.com/getan/golder-extras/internal/extstate"
 )
 
 const mcpID = "bilibili"
@@ -84,17 +85,7 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 }
 
 // extensionHome is where Golder keeps this extension's private HOME.
-func extensionHome() (string, error) {
-	base := os.Getenv("GOLDER_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		base = filepath.Join(home, ".golder")
-	}
-	return filepath.Join(base, "extensions", "mcp-"+mcpID, "home"), nil
-}
+func extensionHome() (string, error) { return extstate.Home(mcpID) }
 
 // seedExtension copies the session, because the sandboxed extension cannot read
 // the user's state directory. It also creates the extension HOME even when no
@@ -105,7 +96,7 @@ func seedExtension(state State, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(home, ".local", "state", "golder-bilibili")
+	dir := filepath.Join(home, StateOptions.DefaultDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -138,7 +129,7 @@ func startExtensionDaemon(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(home, ".local", "state", "golder-bilibili")
+	dir := filepath.Join(home, StateOptions.DefaultDir)
 	st, err := OpenState(dir)
 	if err != nil {
 		return err

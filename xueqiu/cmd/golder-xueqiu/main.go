@@ -102,7 +102,7 @@ func run(args []string, out, errOut io.Writer) error {
 		return nil
 	}
 	statePath := *stateDir
-	if statePath == "" && command != "connect" && command != "mcp" && command != "print-config" {
+	if statePath == "" && command != "connect" {
 		if shared, ok, err := xqcli.SharedStateDir(); err != nil {
 			return err
 		} else if ok {

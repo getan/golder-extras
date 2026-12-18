@@ -1,9 +1,6 @@
 package bcli
 
-import (
-	"os"
-	"path/filepath"
-)
+import "github.com/getan/golder-extras/internal/extstate"
 
 // SharedStateDir returns the state directory that the Golder-managed MCP
 // extension uses. connect creates the extension's private HOME, and the MCP
@@ -14,13 +11,5 @@ import (
 // The second result is false before `connect` has created the extension HOME.
 // An explicit --state still wins in the command line.
 func SharedStateDir() (string, bool, error) {
-	home, err := extensionHome()
-	if err != nil {
-		return "", false, err
-	}
-	info, err := os.Stat(home)
-	if err != nil || !info.IsDir() {
-		return "", false, nil
-	}
-	return filepath.Join(home, ".local", "state", "golder-bilibili"), true, nil
+	return extstate.SharedStateDir(mcpID, StateOptions.DefaultDir)
 }

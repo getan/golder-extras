@@ -16,21 +16,36 @@ import (
 const composeURL = "https://x.com/compose/post"
 
 const composeEditorJS = `(() => {
-  const el = document.querySelector('[data-testid="tweetTextarea_0"]') || document.querySelector('[role="textbox"][contenteditable="true"]');
+  const root = document.querySelector('[role="dialog"]') || document;
+  const el = root.querySelector('[data-testid="tweetTextarea_0"]') ||
+    root.querySelector('textarea[aria-label*="happening"]') ||
+    root.querySelector('textarea[placeholder*="happening"]') ||
+    root.querySelector('[role="textbox"][contenteditable="true"]') ||
+    root.querySelector('textarea');
   if (!el) return false;
   el.focus();
   return true;
 })()`
 
 const composeTextJS = `(() => {
-  const el = document.querySelector('[data-testid="tweetTextarea_0"]') || document.querySelector('[role="textbox"][contenteditable="true"]');
-  return el ? (el.innerText || el.textContent || '') : '';
+  const root = document.querySelector('[role="dialog"]') || document;
+  const el = root.querySelector('[data-testid="tweetTextarea_0"]') ||
+    root.querySelector('textarea[aria-label*="happening"]') ||
+    root.querySelector('textarea[placeholder*="happening"]') ||
+    root.querySelector('[role="textbox"][contenteditable="true"]') ||
+    root.querySelector('textarea');
+  if (!el) return '';
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return el.value || '';
+  return el.innerText || el.textContent || '';
 })()`
 
 const composeButtonJS = `(() => {
-  const el = document.querySelector('[data-testid="tweetButton"]') || document.querySelector('[data-testid="tweetButtonInline"]') ||
-    [...document.querySelectorAll('[role="button"]')].find(b => /^(Post|发帖|发布)$/i.test((b.innerText || '').trim()));
-  if (!el || el.getAttribute('aria-disabled') === 'true' || el.disabled) return null;
+  const root = document.querySelector('[role="dialog"]') || document;
+  const el = root.querySelector('[data-testid="tweetButton"]') || root.querySelector('[data-testid="tweetButtonInline"]') ||
+    [...root.querySelectorAll('button, [role="button"]')].find(b => /^(Post|发帖|发布)$/i.test((b.innerText || b.textContent || '').trim()));
+  if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return null;
+  const first = el.getBoundingClientRect();
+  if (first.width <= 0 || first.height <= 0) return null;
   el.scrollIntoView({block: 'center'});
   const r = el.getBoundingClientRect();
   return {x: r.left + r.width / 2, y: r.top + r.height / 2};
@@ -68,12 +83,24 @@ func (b *Browser) Post(ctx context.Context, text string, media []string) (Posted
 			// the browser's own insertText command in the page.
 			encoded, _ := json.Marshal(text)
 			fallback := fmt.Sprintf(`(() => {
-  const el = document.querySelector('[data-testid="tweetTextarea_0"]') || document.querySelector('[role="textbox"][contenteditable="true"]');
+  const root = document.querySelector('[role="dialog"]') || document;
+  const el = root.querySelector('[data-testid="tweetTextarea_0"]') ||
+    root.querySelector('textarea[aria-label*="happening"]') ||
+    root.querySelector('textarea[placeholder*="happening"]') ||
+    root.querySelector('[role="textbox"][contenteditable="true"]') ||
+    root.querySelector('textarea');
   if (!el) return false;
   el.focus();
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, %s); else el.value = %s;
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    return true;
+  }
   document.execCommand('insertText', false, %s);
   return true;
-})()`, encoded)
+})()`, encoded, encoded, encoded)
 			if _, ferr := b.evalValue(ctx, fallback); ferr != nil {
 				return Posted{}, fmt.Errorf("insert post text: %w", ferr)
 			}
@@ -95,11 +122,31 @@ func (b *Browser) Post(ctx context.Context, text string, media []string) (Posted
 	if err != nil {
 		return Posted{}, err
 	}
+	// Pause the CreateTweet response before the page can consume it and
+	// navigate away. The new X compose modal closes immediately after posting,
+	// which can evict the CDP network resource before Network.getResponseBody
+	// runs; pausing at the response stage keeps the response body available.
+	intercept := false
+	if err := b.ws.call(ctx, b.sessionID, "Fetch.enable", map[string]any{
+		"patterns": []map[string]any{{
+			"urlPattern":   "*CreateTweet*",
+			"requestStage": "Response",
+		}},
+	}, nil); err != nil {
+		b.logf("x: enable CreateTweet response interception: %v", err)
+	} else {
+		intercept = true
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = b.ws.call(cleanupCtx, b.sessionID, "Fetch.disable", nil, nil)
+		}()
+	}
 	b.drainEvents()
 	if err := b.clickAt(ctx, x, y); err != nil {
 		return Posted{}, fmt.Errorf("click Post: %w", err)
 	}
-	return b.waitForCreateTweet(ctx, 20*time.Second)
+	return b.waitForCreateTweet(ctx, 20*time.Second, intercept)
 }
 
 // attachMedia feeds local files to X's compose file input and waits for each
@@ -298,12 +345,28 @@ func (b *Browser) clickAt(ctx context.Context, x, y float64) error {
 	return b.ws.call(ctx, b.sessionID, "Input.dispatchMouseEvent", release, nil)
 }
 
-func (b *Browser) waitForCreateTweet(ctx context.Context, timeout time.Duration) (Posted, error) {
+func (b *Browser) waitForCreateTweet(ctx context.Context, timeout time.Duration, intercept bool) (Posted, error) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		select {
 		case ev := <-b.ws.events:
-			if ev.SessionID != b.sessionID || ev.Method != "Network.responseReceived" {
+			if ev.SessionID != b.sessionID {
+				continue
+			}
+			if intercept {
+				if ev.Method != "Fetch.requestPaused" {
+					continue
+				}
+				posted, ok, err := b.consumePausedCreateTweet(ctx, ev.Params)
+				if err != nil {
+					return Posted{}, err
+				}
+				if ok {
+					return posted, nil
+				}
+				continue
+			}
+			if ev.Method != "Network.responseReceived" {
 				continue
 			}
 			posted, ok, err := b.consumeCreateTweet(ctx, ev.Params)
@@ -317,6 +380,60 @@ func (b *Browser) waitForCreateTweet(ctx context.Context, timeout time.Duration)
 		}
 	}
 	return Posted{}, fmt.Errorf("X did not confirm the post (no CreateTweet response observed)")
+}
+
+type pausedCreateTweet struct {
+	RequestID string
+	URL       string
+	Status    int
+}
+
+func parsePausedCreateTweet(params json.RawMessage) (pausedCreateTweet, bool) {
+	var ev struct {
+		RequestID string `json:"requestId"`
+		Request   struct {
+			URL string `json:"url"`
+		} `json:"request"`
+		ResponseStatusCode int `json:"responseStatusCode"`
+	}
+	if json.Unmarshal(params, &ev) != nil || ev.RequestID == "" || !isCreateTweetResponse(ev.Request.URL) {
+		return pausedCreateTweet{}, false
+	}
+	return pausedCreateTweet{RequestID: ev.RequestID, URL: ev.Request.URL, Status: ev.ResponseStatusCode}, true
+}
+
+// consumePausedCreateTweet reads a response paused by Fetch.requestPaused and
+// resumes it so the page can finish posting even if parsing fails.
+func (b *Browser) consumePausedCreateTweet(ctx context.Context, params json.RawMessage) (Posted, bool, error) {
+	ev, ok := parsePausedCreateTweet(params)
+	if !ok {
+		return Posted{}, false, nil
+	}
+	defer b.continuePausedResponse(ev.RequestID)
+	if ev.Status == 401 || ev.Status == 403 || ev.Status == 429 {
+		return Posted{}, false, fmt.Errorf("CreateTweet returned HTTP %d", ev.Status)
+	}
+	raw, err := b.ws.send(ctx, "Fetch.getResponseBody",
+		map[string]any{"requestId": ev.RequestID}, b.sessionID)
+	if err != nil {
+		return Posted{}, false, err
+	}
+	data, ok, err := decodeCDPBody(raw)
+	if err != nil || !ok {
+		return Posted{}, false, err
+	}
+	return parseCreateTweet(data)
+}
+
+func (b *Browser) continuePausedResponse(requestID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := b.ws.send(ctx, "Fetch.continueResponse",
+		map[string]any{"requestId": requestID}, b.sessionID); err == nil {
+		return
+	}
+	_, _ = b.ws.send(ctx, "Fetch.continueRequest",
+		map[string]any{"requestId": requestID}, b.sessionID)
 }
 
 func (b *Browser) consumeCreateTweet(ctx context.Context, params json.RawMessage) (Posted, bool, error) {
@@ -338,22 +455,30 @@ func (b *Browser) consumeCreateTweet(ctx context.Context, params json.RawMessage
 	if err != nil {
 		return Posted{}, false, err
 	}
+	data, ok, err := decodeCDPBody(raw)
+	if err != nil || !ok {
+		return Posted{}, false, err
+	}
+	return parseCreateTweet(data)
+}
+
+func decodeCDPBody(raw json.RawMessage) ([]byte, bool, error) {
 	var body struct {
 		Body          string `json:"body"`
 		Base64Encoded bool   `json:"base64Encoded"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
-		return Posted{}, false, nil
+		return nil, false, nil
 	}
 	data := []byte(body.Body)
 	if body.Base64Encoded {
 		decoded, err := base64.StdEncoding.DecodeString(body.Body)
 		if err != nil {
-			return Posted{}, false, err
+			return nil, false, err
 		}
 		data = decoded
 	}
-	return parseCreateTweet(data)
+	return data, true, nil
 }
 
 func isCreateTweetResponse(url string) bool {

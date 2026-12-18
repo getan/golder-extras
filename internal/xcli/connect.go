@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/getan/golder-extras/internal/daemon"
+	"github.com/getan/golder-extras/internal/extstate"
 )
 
 const mcpID = "x"
@@ -24,31 +25,13 @@ func probeStateDir(golder string) bool {
 }
 
 // extensionHome is where Golder keeps this extension's private HOME.
-func extensionHome() (string, error) {
-	base := os.Getenv("GOLDER_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		base = filepath.Join(home, ".golder")
-	}
-	return filepath.Join(base, "extensions", "mcp-"+mcpID, "home"), nil
-}
+func extensionHome() (string, error) { return extstate.Home(mcpID) }
 
 // SharedStateDir returns the state directory that the Golder-managed MCP
 // extension uses after connect has created its private HOME. The CLI must use
 // the same directory or the TUI and MCP adapter would start different daemons.
 func SharedStateDir() (string, bool, error) {
-	home, err := extensionHome()
-	if err != nil {
-		return "", false, err
-	}
-	info, err := os.Stat(home)
-	if err != nil || !info.IsDir() {
-		return "", false, nil
-	}
-	return filepath.Join(home, ".local", "state", "golder-x"), true, nil
+	return extstate.SharedStateDir(mcpID, StateOptions.DefaultDir)
 }
 
 // ConnectGolder registers this binary as a Golder MCP source, enables it, and
@@ -69,7 +52,7 @@ func ConnectGolder(ctx context.Context, state State, out io.Writer, dryRun bool)
 		if err != nil {
 			return err
 		}
-		targetDir = filepath.Join(home, ".local", "state", "golder-x")
+		targetDir = filepath.Join(home, StateOptions.DefaultDir)
 		if err := os.MkdirAll(targetDir, 0o700); err != nil {
 			return err
 		}
