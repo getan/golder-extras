@@ -28,7 +28,7 @@ overrides the browser used by the pane.
 ## TUI
 
 - `j` / `k` move through the visible conversation list
-- `enter` open the selected conversation and load its messages (including scrollback history)
+- `enter` open the selected conversation and load its latest messages; scrolling up lazily loads older history (one page is prefetched for the active conversation)
 - `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
 - mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane and an overflowing conversation list show proportional scrollbars and percentages, and the message pane opens at the latest message
 - `/` or `Ctrl+F` focus the conversation search box at the top of the left list (type to filter loaded conversations, Enter opens, Esc clears)

@@ -45,6 +45,7 @@ type MessagesResult struct {
 	ChatID    string    `json:"chat_id,omitempty"`
 	ChatIndex int       `json:"chat_index"`
 	Messages  []Message `json:"messages"`
+	HasOlder  bool      `json:"has_older,omitempty"`
 	FetchedAt time.Time `json:"fetched_at"`
 }
 

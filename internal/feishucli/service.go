@@ -16,6 +16,8 @@ type Service struct {
 	browser *Browser
 	images  map[string]ImageResult
 
+	messagePager *messagePager
+
 	browserErr string
 	lastChats  int
 	lastFetch  time.Time
@@ -157,6 +159,7 @@ func (s *Service) dropBrowser() {
 		_ = s.browser.Close()
 	}
 	s.browser = nil
+	s.messagePager = nil
 }
 
 func (s *Service) requireLoggedIn(ctx context.Context, b *Browser) error {
@@ -313,6 +316,135 @@ func (s *Service) MessagesLimit(ctx context.Context, target chatTarget, limit in
 		Messages:  messages,
 		FetchedAt: s.lastFetch,
 	}, nil
+}
+
+type messagePager struct {
+	chat     Chat
+	history  *messageHistory
+	hasOlder bool
+}
+
+func (p *messagePager) matches(target chatTarget) bool {
+	if p == nil {
+		return false
+	}
+	id := strings.TrimSpace(target.ID)
+	name := strings.TrimSpace(target.Name)
+	if id != "" || name != "" {
+		if id != "" && p.chat.ID != id {
+			return false
+		}
+		if name != "" && p.chat.Name != name {
+			return false
+		}
+		return true
+	}
+	return target.Index != nil && p.chat.Index == *target.Index
+}
+
+// MessagesLatest selects one conversation and returns only its latest visible
+// message page. Pager state is kept for MessagesOlder; no other conversation
+// is preloaded.
+func (s *Service) MessagesLatest(ctx context.Context, target chatTarget) (MessagesResult, error) {
+	if target.empty() {
+		return MessagesResult{}, fmt.Errorf("one of chat_id, name, or chat_index is required")
+	}
+	s.messagePager = nil
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return MessagesResult{}, err
+	}
+	if err := s.requireMessengerAndLogin(ctx, b); err != nil {
+		return MessagesResult{}, err
+	}
+	chats, err := b.FetchChats(ctx)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return MessagesResult{}, err
+	}
+	chat, err := resolveChat(chats, target)
+	if err != nil {
+		return MessagesResult{}, err
+	}
+	records, hasOlder, err := b.FetchLatestMessages(ctx, chat)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return MessagesResult{}, err
+	}
+	if len(records) > defaultMessagesLimit {
+		records = records[len(records)-defaultMessagesLimit:]
+	}
+	pager := &messagePager{chat: chat, history: newMessageHistory(records), hasOlder: hasOlder}
+	s.messagePager = pager
+	s.lastFetch = time.Now()
+	return MessagesResult{
+		Chat:      chat.Name,
+		ChatID:    chat.ID,
+		ChatIndex: chat.Index,
+		Messages:  pager.history.finalize(defaultMessagesLimit),
+		HasOlder:  hasOlder,
+		FetchedAt: s.lastFetch,
+	}, nil
+}
+
+// MessagesOlder loads one older page for the active paged conversation. It
+// never clicks or preloads another conversation.
+func (s *Service) MessagesOlder(ctx context.Context, target chatTarget) (MessagesResult, error) {
+	if target.empty() {
+		return MessagesResult{}, fmt.Errorf("one of chat_id, name, or chat_index is required")
+	}
+	pager := s.messagePager
+	if pager == nil {
+		return MessagesResult{}, fmt.Errorf("no conversation has been opened for lazy history")
+	}
+	if !pager.matches(target) {
+		return MessagesResult{}, fmt.Errorf("conversation %s is not the active message page", target.label())
+	}
+	base := MessagesResult{
+		Chat:      pager.chat.Name,
+		ChatID:    pager.chat.ID,
+		ChatIndex: pager.chat.Index,
+		Messages:  []Message{},
+		HasOlder:  pager.hasOlder,
+	}
+	if !pager.hasOlder {
+		base.FetchedAt = time.Now()
+		return base, nil
+	}
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return MessagesResult{}, err
+	}
+	snapshot, exists, err := b.FetchOlderMessageSnapshot(ctx)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return MessagesResult{}, err
+	}
+	if !exists {
+		pager.hasOlder = false
+		base.HasOlder = false
+		base.FetchedAt = time.Now()
+		return base, nil
+	}
+	older := pager.history.mergeOlderPage(snapshot)
+	if len(older) == 0 {
+		pager.hasOlder = false
+		base.HasOlder = false
+		base.FetchedAt = time.Now()
+		return base, nil
+	}
+	pager.hasOlder = true
+	base.HasOlder = true
+	base.Messages = recordsToMessages(older)
+	s.lastFetch = time.Now()
+	base.FetchedAt = s.lastFetch
+	return base, nil
 }
 
 // Send resolves one conversation by stable chat_id/name (or legacy index),

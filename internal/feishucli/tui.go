@@ -43,6 +43,9 @@ type TUI struct {
 	searching       bool
 	search          textinput.Model
 	msgScroll       int
+	hasOlder        bool
+	olderLoading    bool
+	olderEpoch      int
 	imageCursor     int
 	imageLoading    bool
 	imagePaths      map[string]string
@@ -69,8 +72,12 @@ type tuiChatsRefreshMsg struct {
 }
 
 type tuiMessagesMsg struct {
-	res MessagesResult
-	er  error
+	res         MessagesResult
+	er          error
+	older       bool
+	prefetch    bool
+	requestChat *Chat
+	olderEpoch  int
 }
 
 type tuiSentMsg struct {
@@ -160,11 +167,32 @@ func (m *TUI) loadChats() tea.Cmd {
 }
 
 func (m *TUI) loadMessages(chat Chat) tea.Cmd {
+	m.olderEpoch++
+	requestChat := chat
 	return func() tea.Msg {
 		params := chatTargetParams(chat)
 		var res MessagesResult
-		err := CallOnce(m.ctx, m.state, "messages", params, &res)
-		return tuiMessagesMsg{res: res, er: err}
+		err := CallOnce(m.ctx, m.state, "messages_latest", params, &res)
+		return tuiMessagesMsg{res: res, er: err, requestChat: &requestChat}
+	}
+}
+
+func (m *TUI) loadOlderMessages(chat Chat, prefetch bool) tea.Cmd {
+	m.olderEpoch++
+	epoch := m.olderEpoch
+	requestChat := chat
+	return func() tea.Msg {
+		params := chatTargetParams(chat)
+		var res MessagesResult
+		err := CallOnce(m.ctx, m.state, "messages_older", params, &res)
+		return tuiMessagesMsg{
+			res:         res,
+			er:          err,
+			older:       true,
+			prefetch:    prefetch,
+			requestChat: &requestChat,
+			olderEpoch:  epoch,
+		}
 	}
 }
 
@@ -185,6 +213,16 @@ func chatTargetParams(chat Chat) map[string]any {
 		params["name"] = name
 	}
 	return params
+}
+
+func (m *TUI) refreshMessageStatus(chatName string) {
+	if chatName == "" {
+		chatName = m.activeChatName()
+	}
+	m.msg = fmt.Sprintf("%s · %d 条消息", chatName, len(m.messages))
+	if refs := m.imageRefs(); len(refs) > 0 {
+		m.msg += fmt.Sprintf(" · %d 张图片（[ / ] 选图，o 查看）", len(refs))
+	}
 }
 
 func (m *TUI) sendMessage(chat Chat, text string) tea.Cmd {
@@ -276,6 +314,60 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyChats(msg.res.Chats)
 		return m, nil
 	case tuiMessagesMsg:
+		if msg.older {
+			if msg.olderEpoch != 0 && msg.olderEpoch != m.olderEpoch {
+				return m, nil
+			}
+			if msg.requestChat != nil && !m.activeChatMatches(*msg.requestChat) {
+				return m, nil
+			}
+			m.olderLoading = false
+			if msg.er != nil {
+				if !msg.prefetch {
+					m.showErr(msg.er)
+				}
+				return m, nil
+			}
+			_, contentH, _, _, rightW := m.layoutMetrics()
+			contentWidth := m.messageContentWidth(rightW)
+			beforeLines := 0
+			if len(m.messages) > 0 && contentH > 0 {
+				beforeLines = len(m.messageLines(contentWidth))
+			}
+			addedImages := 0
+			for _, added := range msg.res.Messages {
+				addedImages += len(added.Images)
+			}
+			combined := make([]Message, 0, len(msg.res.Messages)+len(m.messages))
+			combined = append(combined, msg.res.Messages...)
+			combined = append(combined, m.messages...)
+			for i := range combined {
+				combined[i].Index = i
+			}
+			m.messages = combined
+			if m.imageCursor >= 0 {
+				m.imageCursor += addedImages
+			}
+			if len(m.messages) > 0 && contentH > 0 {
+				afterLines := len(m.messageLines(contentWidth))
+				addedLines := afterLines - beforeLines
+				if addedLines > 0 && (!msg.prefetch || m.msgScroll > 0) {
+					m.msgScroll += addedLines
+				}
+				maxUp := maxInt(afterLines-contentH, 0)
+				if m.msgScroll < 0 {
+					m.msgScroll = 0
+				}
+				if m.msgScroll > maxUp {
+					m.msgScroll = maxUp
+				}
+			}
+			m.hasOlder = msg.res.HasOlder
+			if !msg.prefetch {
+				m.refreshMessageStatus(msg.res.Chat)
+			}
+			return m, nil
+		}
 		m.loading = false
 		if msg.er != nil {
 			m.showErr(msg.er)
@@ -288,6 +380,8 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncActive()
 		m.messages = msg.res.Messages
 		m.msgScroll = 0
+		m.hasOlder = msg.res.HasOlder
+		m.olderLoading = false
 		m.imageLoading = false
 		refs := m.imageRefs()
 		if len(refs) > 0 {
@@ -295,9 +389,17 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.imageCursor = -1
 		}
-		m.msg = fmt.Sprintf("%s · %d 条消息", msg.res.Chat, len(m.messages))
-		if len(refs) > 0 {
-			m.msg += fmt.Sprintf(" · %d 张图片（[ / ] 选图，o 查看）", len(refs))
+		m.refreshMessageStatus(msg.res.Chat)
+		if m.hasOlder {
+			chat := Chat{Index: msg.res.ChatIndex, ID: msg.res.ChatID, Name: msg.res.Chat}
+			if msg.requestChat != nil && (msg.requestChat.ID != "" || msg.requestChat.Name != "") {
+				chat = *msg.requestChat
+			}
+			if active, ok := m.activeChat(); ok && (chat.ID != "" || chat.Name != "") && sameChat(active, chat) {
+				chat = active
+			}
+			m.olderLoading = true
+			return m, m.loadOlderMessages(chat, true)
 		}
 		return m, nil
 	case tuiImageMsg:
@@ -341,6 +443,8 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearErr()
 		m.msg = "已发送"
+		m.hasOlder = false
+		m.olderLoading = false
 		if msg.chat != nil {
 			return m, m.loadMessages(*msg.chat)
 		}
@@ -447,6 +551,8 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.loading = true
 		m.autoTried = true
+		m.hasOlder = false
+		m.olderLoading = false
 		if chat, ok := m.activeChat(); ok {
 			return m, tea.Batch(m.loadChats(), m.loadMessages(chat))
 		}
@@ -579,6 +685,8 @@ func (m *TUI) openChat(chat Chat) (tea.Model, tea.Cmd) {
 	}
 	m.clamp()
 	m.msgScroll = 0
+	m.hasOlder = false
+	m.olderLoading = false
 	m.imageCursor = -1
 	m.imageLoading = false
 	m.autoTried = true
@@ -652,6 +760,17 @@ func (m *TUI) activeChat() (Chat, bool) {
 	return Chat{}, false
 }
 
+func (m *TUI) activeChatMatches(chat Chat) bool {
+	if chat.ID == "" && chat.Name == "" {
+		return m.active == chat.Index
+	}
+	active, ok := m.activeChat()
+	if !ok {
+		return false
+	}
+	return sameChat(active, chat)
+}
+
 func (m *TUI) activeChatName() string {
 	if c, ok := m.activeChat(); ok && c.Name != "" {
 		return c.Name
@@ -694,13 +813,14 @@ func (m *TUI) mouse(ev tea.MouseEvent) (tea.Model, tea.Cmd) {
 	_, contentH, composerTop, leftW, _ := m.layoutMetrics()
 	chatRows := maxInt(contentH-1, 0)
 	if ev.IsWheel() {
+		var cmd tea.Cmd
 		switch ev.Button {
 		case tea.MouseButtonWheelUp:
-			m.handleWheel(ev.X, ev.Y, -1)
+			cmd = m.handleWheel(ev.X, ev.Y, -1)
 		case tea.MouseButtonWheelDown:
-			m.handleWheel(ev.X, ev.Y, 1)
+			cmd = m.handleWheel(ev.X, ev.Y, 1)
 		}
-		return m, nil
+		return m, cmd
 	}
 	if ev.Action != tea.MouseActionPress || ev.Button != tea.MouseButtonLeft {
 		return m, nil
@@ -753,22 +873,47 @@ func (m *TUI) mouse(ev tea.MouseEvent) (tea.Model, tea.Cmd) {
 // handleWheel scrolls the conversation list when the pointer is over the left
 // pane and the message view when it is over the right pane. dir is -1 for wheel
 // up and +1 for wheel down.
-func (m *TUI) handleWheel(x, y, dir int) {
+func (m *TUI) handleWheel(x, y, dir int) tea.Cmd {
 	_, contentH, composerTop, leftW, _ := m.layoutMetrics()
 	if contentH <= 0 || y < 2 || y >= composerTop {
-		return
+		return nil
 	}
 	if x >= 0 && x < leftW {
 		if y < 3 {
-			return // search row
+			return nil // search row
 		}
 		m.cursor += dir
 		m.clamp()
-		return
+		return nil
 	}
 	if x > leftW {
 		m.scrollMessages(-dir * 3)
+		if dir < 0 {
+			return m.maybeLoadOlderMessages(contentH)
+		}
 	}
+	return nil
+}
+
+func (m *TUI) maybeLoadOlderMessages(contentH int) tea.Cmd {
+	if !m.hasOlder || m.olderLoading || m.loading {
+		return nil
+	}
+	chat, ok := m.activeChat()
+	if !ok {
+		return nil
+	}
+	_, _, _, _, rightW := m.layoutMetrics()
+	totalLines := 0
+	if len(m.messages) > 0 {
+		totalLines = len(m.messageLines(m.messageContentWidth(rightW)))
+	}
+	maxUp := maxInt(totalLines-contentH, 0)
+	if maxUp-m.msgScroll > maxInt(contentH, 1) {
+		return nil
+	}
+	m.olderLoading = true
+	return m.loadOlderMessages(chat, false)
 }
 
 func (m *TUI) scrollMessages(delta int) {

@@ -98,6 +98,28 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				logf("messages %s: %d", target.label(), len(res.Messages))
 			}
 			return res, err
+		case "messages_latest", "messages_older":
+			var p chatParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			target := p.target()
+			if target.empty() {
+				return nil, fmt.Errorf("one of chat_id, name, or chat_index is required")
+			}
+			var res MessagesResult
+			var err error
+			if req.Method == "messages_latest" {
+				res, err = svc.MessagesLatest(ctx, target)
+			} else {
+				res, err = svc.MessagesOlder(ctx, target)
+			}
+			if err != nil {
+				logf("%s %s: %v", req.Method, target.label(), err)
+			} else {
+				logf("%s %s: %d (has_older=%v)", req.Method, target.label(), len(res.Messages), res.HasOlder)
+			}
+			return res, err
 		case "image":
 			var p imageParams
 			if err := daemon.DecodeParams(req, &p); err != nil {

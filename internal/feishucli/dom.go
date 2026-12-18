@@ -1555,6 +1555,10 @@ func (h *messageHistory) finalize(limit int) []Message {
 	if limit > 0 && len(records) > limit {
 		records = records[len(records)-limit:]
 	}
+	return recordsToMessages(records)
+}
+
+func recordsToMessages(records []messageRecord) []Message {
 	messages := make([]Message, len(records))
 	for i, rec := range records {
 		msg := rec.Message
@@ -1564,23 +1568,123 @@ func (h *messageHistory) finalize(limit int) []Message {
 	return messages
 }
 
-func fetchMessagesDOM(ctx context.Context, eval messageEvalFunc, limit int) ([]Message, error) {
+// mergeOlderPage merges a top-of-list snapshot for lazy paging and returns only
+// the newly discovered older prefix. Unknown records after the first known
+// message are ignored so callers can safely prepend the returned slice.
+func (h *messageHistory) mergeOlderPage(snapshot []messageRecord) []messageRecord {
+	if len(snapshot) == 0 {
+		return nil
+	}
+	unique := make([]messageRecord, 0, len(snapshot))
+	seen := make(map[string]struct{}, len(snapshot))
+	for _, rec := range snapshot {
+		if _, ok := seen[rec.Key]; ok {
+			continue
+		}
+		seen[rec.Key] = struct{}{}
+		unique = append(unique, rec)
+	}
+	cut := len(unique)
+	for i, rec := range unique {
+		if _, ok := h.index[rec.Key]; ok {
+			cut = i
+			break
+		}
+	}
+	older := make([]messageRecord, 0, cut)
+	for _, rec := range unique[:cut] {
+		if _, ok := h.index[rec.Key]; ok {
+			continue
+		}
+		older = append(older, rec)
+	}
+	if len(older) == 0 {
+		return nil
+	}
+	h.mergeOlder(older)
+	return older
+}
+
+func waitMessageRecords(ctx context.Context, eval messageEvalFunc, expr string) ([]messageRecord, error) {
 	deadline := time.Now().Add(domWaitTimeout)
-	var initial []messageRecord
 	for {
-		records, err := evalMessageRecords(ctx, eval, messagesJS, maxMessagesLimit)
+		records, err := evalMessageRecords(ctx, eval, expr, maxMessagesLimit)
 		if err != nil {
 			return nil, err
 		}
-		initial = records
-		if len(initial) > 0 || !time.Now().Before(deadline) {
-			break
+		if len(records) > 0 || !time.Now().Before(deadline) {
+			return records, nil
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(150 * time.Millisecond):
 		}
+	}
+}
+
+func fetchLatestMessagesDOM(ctx context.Context, eval messageEvalFunc) ([]messageRecord, bool, error) {
+	records, err := waitMessageRecords(ctx, eval, messagesJS)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(records) == 0 {
+		return records, false, nil
+	}
+	var metrics messageScrollerInfo
+	if err := evalJSONStringValue(ctx, eval, messageScrollerMetricsJS, &metrics); err != nil {
+		return nil, false, err
+	}
+	return records, metrics.Exists && metrics.Max > 0, nil
+}
+
+// FetchLatestMessages selects chat, waits for the latest visible messages and
+// reports whether the message scroller has overflow that may hold older
+// history. It does not scroll through history or preload other conversations.
+func (b *Browser) FetchLatestMessages(ctx context.Context, chat Chat) ([]messageRecord, bool, error) {
+	if err := b.clickChat(ctx, chat); err != nil {
+		return nil, false, err
+	}
+	return fetchLatestMessagesDOM(ctx, b.eval)
+}
+
+func fetchOlderMessageSnapshotDOM(ctx context.Context, eval messageEvalFunc) ([]messageRecord, bool, error) {
+	var metrics messageScrollerInfo
+	if err := evalJSONStringValue(ctx, eval, messageScrollerMetricsJS, &metrics); err != nil {
+		return nil, false, err
+	}
+	if !metrics.Exists || metrics.Max <= 0 {
+		return nil, false, nil
+	}
+	var step messageScrollerInfo
+	if err := evalJSONStringValue(ctx, eval, messageScrollTopJS, &step); err != nil {
+		return nil, false, err
+	}
+	if !step.Exists {
+		return nil, false, nil
+	}
+	if err := waitScrollDelay(ctx, messageHistoryStepWait); err != nil {
+		return nil, false, err
+	}
+	records, err := evalMessageRecords(ctx, eval, messagesHistoryJS, maxMessagesLimit)
+	if err != nil {
+		return nil, false, err
+	}
+	_ = evalJSONStringValue(ctx, eval, messageScrollBottomJS, &metrics)
+	return records, true, nil
+}
+
+// FetchOlderMessageSnapshot scrolls the active conversation's message scroller
+// to the top to trigger lazy history loading, reads the rendered snapshot, and
+// restores the view to the bottom.
+func (b *Browser) FetchOlderMessageSnapshot(ctx context.Context) ([]messageRecord, bool, error) {
+	return fetchOlderMessageSnapshotDOM(ctx, b.eval)
+}
+
+func fetchMessagesDOM(ctx context.Context, eval messageEvalFunc, limit int) ([]Message, error) {
+	initial, err := waitMessageRecords(ctx, eval, messagesJS)
+	if err != nil {
+		return nil, err
 	}
 	history := newMessageHistory(initial)
 	if history.len() == 0 || history.len() >= limit {
