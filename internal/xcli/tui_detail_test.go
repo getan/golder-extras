@@ -88,3 +88,30 @@ func TestTUIDetailScrollsLongPost(t *testing.T) {
 		t.Fatalf("detailScroll after g = %d, want 0", m.detailScroll)
 	}
 }
+
+func TestTUIKeyCStartsReplyForSelectedPost(t *testing.T) {
+	m := newTUI(context.Background(), State{})
+	m.width, m.height = 80, 20
+	m.posts = []Post{{
+		Author: "Alice", Handle: "alice", Text: "hello",
+		URL: "https://x.com/alice/status/1",
+	}}
+	m.cursor = 0
+	m.detail = true
+
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	if !m.posting || m.replyURL != "https://x.com/alice/status/1" {
+		t.Fatalf("reply mode not started: posting=%v replyURL=%q", m.posting, m.replyURL)
+	}
+	if !strings.Contains(m.postInput.Placeholder, "@alice") {
+		t.Fatalf("reply placeholder = %q", m.postInput.Placeholder)
+	}
+	if view := m.View(); !strings.Contains(view, "Enter 评论") {
+		t.Fatalf("reply prompt missing:\n%s", view)
+	}
+
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.posting || m.replyURL != "" {
+		t.Fatalf("esc did not cancel reply: posting=%v replyURL=%q", m.posting, m.replyURL)
+	}
+}

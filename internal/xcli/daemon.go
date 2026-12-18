@@ -105,6 +105,44 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			}
 			logf("post: %s", posted.URL)
 			return posted, nil
+		case "reply":
+			var p replyParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			p.URL = strings.TrimSpace(p.URL)
+			text := strings.TrimSpace(p.Text)
+			if p.URL == "" {
+				return nil, fmt.Errorf("url is required")
+			}
+			if text == "" && len(p.Media) == 0 {
+				return nil, fmt.Errorf("text or media is required")
+			}
+			if _, err := replyTargetID(p.URL); err != nil {
+				return nil, err
+			}
+			target := daemon.TargetFiles(p.URL+"\n"+text, p.Media)
+			if p.ConfirmID == "" {
+				conf, err := confirm.Request("x_reply", target, replySummary(p.URL, text, p.Media))
+				if err != nil {
+					return nil, err
+				}
+				return conf, nil
+			}
+			approved, ok := confirm.Consume(p.ConfirmID)
+			if !ok {
+				return nil, fmt.Errorf("confirmation %s is unknown or expired", p.ConfirmID)
+			}
+			if approved.Kind != "x_reply" || approved.Target != target {
+				return nil, fmt.Errorf("confirmation %s was for a different reply", p.ConfirmID)
+			}
+			posted, err := svc.Reply(ctx, p.URL, text, p.Media)
+			if err != nil {
+				logf("reply: %v", err)
+				return nil, err
+			}
+			logf("reply: %s", posted.URL)
+			return posted, nil
 		case "home":
 			var p struct {
 				Limit int    `json:"limit"`
@@ -152,6 +190,13 @@ type postParams struct {
 	ConfirmID string   `json:"confirm_id,omitempty"`
 }
 
+type replyParams struct {
+	URL       string   `json:"url"`
+	Text      string   `json:"text"`
+	Media     []string `json:"media,omitempty"`
+	ConfirmID string   `json:"confirm_id,omitempty"`
+}
+
 type confirmParams struct {
 	ID      string `json:"id"`
 	Approve bool   `json:"approve"`
@@ -163,6 +208,14 @@ type importCookiesParams struct {
 
 func postSummary(text string, media []string) string {
 	summary := "post to X:\n" + text
+	if len(media) > 0 {
+		summary += "\nmedia:\n" + strings.Join(media, "\n")
+	}
+	return summary
+}
+
+func replySummary(url, text string, media []string) string {
+	summary := "reply to X post:\n" + url + "\n\ntext:\n" + text
 	if len(media) > 0 {
 		summary += "\nmedia:\n" + strings.Join(media, "\n")
 	}

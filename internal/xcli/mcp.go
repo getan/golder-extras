@@ -9,7 +9,7 @@ import (
 	"github.com/getan/golder-extras/internal/mcpsrv"
 )
 
-// NewMCPServer exposes the running daemon as read-only X tools.
+// NewMCPServer exposes the running daemon as X tools.
 func NewMCPServer(state State) *mcpsrv.Server {
 	s := mcpsrv.New("golder-x", Version)
 	call := func(ctx context.Context, method string, params, out any) error {
@@ -69,6 +69,26 @@ func NewMCPServer(state State) *mcpsrv.Server {
 			return rawCall(ctx, call, "post", p)
 		},
 	})
+	s.Add(mcpsrv.Tool{
+		Name: "x_reply",
+		Description: "Reply to an X post. Provide the target post URL in url, plus text and/or a media array. " +
+			"Nothing is sent on the first call: it returns a confirmation ticket the person must approve in the terminal " +
+			"(`golder-x pending` then `golder-x approve <id>`), then call again with confirm_id. Replying is public and cannot be undone.",
+		Schema: json.RawMessage(xReplySchema),
+		Handle: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p replyParams
+			if err := mcpsrv.Decode(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.URL) == "" {
+				return nil, fmt.Errorf("url is required")
+			}
+			if strings.TrimSpace(p.Text) == "" && len(p.Media) == 0 {
+				return nil, fmt.Errorf("text or media is required")
+			}
+			return rawCall(ctx, call, "reply", p)
+		},
+	})
 	return s
 }
 
@@ -82,3 +102,4 @@ func rawCall(ctx context.Context, call func(context.Context, string, any, any) e
 
 const xHomeSchema = `{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":50},"tab":{"type":"string","enum":["for-you"]}},"additionalProperties":false}`
 const xPostSchema = `{"type":"object","properties":{"text":{"type":"string"},"media":{"type":"array","items":{"type":"string"}},"confirm_id":{"type":"string"}},"additionalProperties":false}`
+const xReplySchema = `{"type":"object","properties":{"url":{"type":"string"},"text":{"type":"string"},"media":{"type":"array","items":{"type":"string"}},"confirm_id":{"type":"string"}},"required":["url"],"additionalProperties":false}`

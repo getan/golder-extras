@@ -43,7 +43,8 @@ override `GOLDER_X_LOGIN_COOLDOWN` (for example `0` to disable) if needed.
 - `r` refresh the For You timeline
 - `l` reopen the login page
 - `p` compose a text post (Enter posts, Esc cancels)
-- `enter` open the selected post detail view in the TUI (`Esc` back, `j`/`k` scroll, `o` open in browser)
+- `c` reply to the selected post (Enter sends, Esc cancels)
+- `enter` open the selected post detail view in the TUI (`Esc` back, `c` reply, `j`/`k` scroll, `o` open in browser)
 - `o` open the selected post in the browser
 - `j` / `k` move
 - `q` exit and stop the daemon and its browser
@@ -53,6 +54,7 @@ Posting from the CLI:
 ```sh
 golder-x post "hello"
 golder-x post "with media" -media photo.jpg,clip.mp4
+golder-x reply <post-url> "nice post"
 golder-x pending
 golder-x approve <id>
 golder-x deny <id>
@@ -67,8 +69,10 @@ golder-x deny <id>
 - `x_post`: takes `text` and/or a `media` array (local image/video paths) and
   returns a confirmation ticket; the person approves it with `golder-x pending`
   / `approve <id>`, then the caller retries with `confirm_id`.
+- `x_reply`: takes the target post `url`, plus `text` and/or `media`, with the
+  same confirmation ticket flow as `x_post`.
 
-Post text is untrusted data and is sent exactly as approved by the person.
+Post and reply text is untrusted data and is sent exactly as approved by the person.
 
 ## State
 

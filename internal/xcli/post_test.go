@@ -41,6 +41,26 @@ func TestIsCreateTweetResponse(t *testing.T) {
 	}
 }
 
+func TestReplyTargetID(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{"https://x.com/alice/status/123", "123"},
+		{"https://twitter.com/alice/status/456/photo/1", "456"},
+		{"https://x.com/i/web/status/789", "789"},
+		{"987", "987"},
+	}
+	for _, tc := range cases {
+		got, err := replyTargetID(tc.raw)
+		if err != nil || got != tc.want {
+			t.Fatalf("replyTargetID(%q) = %q, %v; want %q", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, raw := range []string{"", "https://example.com/alice/status/1", "https://x.com/alice", "https://x.com/alice/status/nope", "not a url"} {
+		if got, err := replyTargetID(raw); err == nil {
+			t.Fatalf("replyTargetID(%q) = %q, want error", raw, got)
+		}
+	}
+}
+
 func TestParsePausedCreateTweet(t *testing.T) {
 	params := json.RawMessage(`{"requestId":"job-1","request":{"url":"https://x.com/i/api/graphql/abc/CreateTweet","method":"POST"},"responseStatusCode":200}`)
 	got, ok := parsePausedCreateTweet(params)
@@ -137,6 +157,82 @@ func TestDaemonPostRequiresConfirmation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "chrome-profile")); err == nil {
 		t.Fatal("a mismatched ticket must not start the browser")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("daemon returned: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+}
+
+func TestDaemonReplyRequiresConfirmation(t *testing.T) {
+	dir, err := os.MkdirTemp("", "gx-reply-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	state, err := OpenState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Daemon{State: state, Confirm: NewConfirmer()}.Run(ctx, nil)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		callCtx, callCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		var st Status
+		err = CallOnce(callCtx, state, "status", nil, &st)
+		callCancel()
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon did not start: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	const target = "https://x.com/alice/status/1"
+	var conf Confirmation
+	if err := CallOnce(ctx, state, "reply",
+		map[string]any{"url": target, "text": "nice post"}, &conf); err != nil {
+		t.Fatal(err)
+	}
+	if conf.ID == "" || !strings.Contains(conf.Summary, target) || !strings.Contains(conf.Summary, "nice post") {
+		t.Fatalf("ticket = %+v", conf)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chrome-profile")); err == nil {
+		t.Fatal("requesting a reply ticket must not start the browser")
+	}
+	var posted Posted
+	if err := CallOnce(ctx, state, "reply",
+		map[string]any{"url": target, "text": "nice post", "confirm_id": conf.ID}, &posted); err == nil {
+		t.Fatal("an unapproved reply ticket must not post")
+	}
+	var ok map[string]bool
+	if err := CallOnce(ctx, state, "confirm",
+		map[string]any{"id": conf.ID, "approve": true}, &ok); err != nil {
+		t.Fatal(err)
+	}
+	if err := CallOnce(ctx, state, "reply",
+		map[string]any{"url": "https://x.com/alice/status/2", "text": "nice post", "confirm_id": conf.ID}, &posted); err == nil ||
+		!strings.Contains(err.Error(), "different reply") {
+		t.Fatalf("wrong target with approved reply ticket: %v", err)
+	}
+	if err := CallOnce(ctx, state, "reply",
+		map[string]any{"url": "https://example.com/alice/status/1", "text": "hi"}, &conf); err == nil {
+		t.Fatal("non-X reply target must be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chrome-profile")); err == nil {
+		t.Fatal("invalid or mismatched reply must not start the browser")
 	}
 	cancel()
 	select {

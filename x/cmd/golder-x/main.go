@@ -24,7 +24,7 @@ import (
 
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
-	"status": true, "home": true, "open": true, "post": true,
+	"status": true, "home": true, "open": true, "post": true, "reply": true,
 	"pending": true, "approve": true, "deny": true, "stop": true,
 	"connect": true, "print-config": true,
 }
@@ -62,7 +62,7 @@ func run(args []string, out, errOut io.Writer) error {
 	stateDir := fs.String("state", "", "private state directory (default: ~/.local/state/golder-x)")
 	version := fs.Bool("version", false, "print the version")
 	limit := fs.Int("limit", 0, "for home: how many posts (1-50, default 20)")
-	media := fs.String("media", "", "for post: comma-separated image/video files to attach")
+	media := fs.String("media", "", "for post/reply: comma-separated image/video files to attach")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(reorderFlags(rest)); err != nil {
 		return err
@@ -151,6 +151,18 @@ func run(args []string, out, errOut io.Writer) error {
 			return fmt.Errorf("usage: golder-x post <text> [-media file1,file2]")
 		}
 		return postText(ctx, state, out, text, mediaPaths)
+	case "reply":
+		args := fs.Args()
+		if len(args) == 0 {
+			return fmt.Errorf("usage: golder-x reply <url> <text> [-media file1,file2]")
+		}
+		targetURL := strings.TrimSpace(args[0])
+		text := strings.TrimSpace(strings.Join(args[1:], " "))
+		mediaPaths := splitMedia(*media)
+		if targetURL == "" || (text == "" && len(mediaPaths) == 0) {
+			return fmt.Errorf("usage: golder-x reply <url> <text> [-media file1,file2]")
+		}
+		return replyText(ctx, state, out, targetURL, text, mediaPaths)
 	case "pending":
 		return showPending(ctx, state, out)
 	case "approve", "deny":
@@ -495,6 +507,27 @@ func postText(ctx context.Context, state xcli.State, out io.Writer, text string,
 	return nil
 }
 
+func replyText(ctx context.Context, state xcli.State, out io.Writer, targetURL, text string, media []string) error {
+	var conf xcli.Confirmation
+	if err := xcli.CallOnce(ctx, state, "reply",
+		map[string]any{"url": targetURL, "text": text, "media": media}, &conf); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "待确认评论：\n%s\n票据: %s\n", conf.Summary, conf.ID)
+	var ok map[string]bool
+	if err := xcli.CallOnce(ctx, state, "confirm",
+		map[string]any{"id": conf.ID, "approve": true}, &ok); err != nil {
+		return err
+	}
+	var posted xcli.Posted
+	if err := xcli.CallOnce(ctx, state, "reply",
+		map[string]any{"url": targetURL, "text": text, "media": media, "confirm_id": conf.ID}, &posted); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "已评论: %s\n", posted.URL)
+	return nil
+}
+
 func showPending(ctx context.Context, state xcli.State, out io.Writer) error {
 	var pending []xcli.Confirmation
 	if err := xcli.CallOnce(ctx, state, "confirmations", nil, &pending); err != nil {
@@ -534,7 +567,7 @@ enabled = false
 transport = "stdio"
 command = %q
 args = ["mcp"]
-allowed_tools = ["x_status", "x_home", "x_post"]
+allowed_tools = ["x_status", "x_home", "x_post", "x_reply"]
 call_timeout = "180s"
 network = true
 state_dir = true
@@ -575,9 +608,10 @@ func usage(out io.Writer) {
   golder-x home          print the For You timeline
   golder-x open <url>    open one X post in the browser
   golder-x post <text> [-media a.jpg,b.mp4]  publish a post (confirmed in this CLI)
+  golder-x reply <url> <text> [-media a.jpg,b.mp4]  reply to a post (confirmed in this CLI)
   golder-x pending       list pending confirmation tickets
-  golder-x approve <id>  approve a ticket returned by MCP x_post
-  golder-x deny <id>     deny a ticket returned by MCP x_post
+  golder-x approve <id>  approve a ticket returned by MCP x_post/x_reply
+  golder-x deny <id>     deny a ticket returned by MCP x_post/x_reply
   golder-x status        session and browser state
   golder-x stop          stop the daemon and its browser
   golder-x connect       register with Golder as mcp:x
@@ -588,5 +622,5 @@ The daemon runs headless Chrome with a dedicated profile under the state directo
 Run golder-x login once to open a disposable workspace browser pane (falling back
 to a headed Chrome window when no pane is available), then golder-x up renders
 the For You timeline from GraphQL responses captured while the real page scrolls.
-TUI: r refresh, l login, enter opens the selected post, j/k move, q exits.`)
+TUI: r refresh, l login, enter opens the selected post, c replies, p posts, j/k move, q exits.`)
 }

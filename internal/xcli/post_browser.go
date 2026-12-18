@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,34 +16,65 @@ import (
 
 const composeURL = "https://x.com/compose/post"
 
-const composeEditorJS = `(() => {
-  const root = document.querySelector('[role="dialog"]') || document;
-  const el = root.querySelector('[data-testid="tweetTextarea_0"]') ||
-    root.querySelector('textarea[aria-label*="happening"]') ||
-    root.querySelector('textarea[placeholder*="happening"]') ||
-    root.querySelector('[role="textbox"][contenteditable="true"]') ||
-    root.querySelector('textarea');
+const composeScriptHelper = `const findComposeEditor = () => {
+  const match = /happening|reply|回复|评论/i;
+  const visible = el => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const pick = root => {
+    const known = [...root.querySelectorAll('[data-testid="tweetTextarea_0"]')].find(visible);
+    if (known) return known;
+    const boxes = [...root.querySelectorAll('textarea, [role="textbox"][contenteditable="true"]')];
+    const hinted = boxes.find(el => visible(el) && match.test((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('placeholder') || '')));
+    if (hinted) return hinted;
+    const textarea = boxes.find(el => el.tagName === 'TEXTAREA' && visible(el));
+    if (textarea) return textarea;
+    return boxes.find(visible) || boxes[0] || null;
+  };
+  for (const d of document.querySelectorAll('[role="dialog"]')) {
+    const el = pick(d);
+    if (el) return el;
+  }
+  return pick(document);
+};
+const findComposeSubmit = () => {
+  const label = /^(Post|Reply|发帖|发布|回复|评论)$/i;
+  const pick = root => {
+    const known = root.querySelector('[data-testid="tweetButton"]') || root.querySelector('[data-testid="tweetButtonInline"]');
+    if (known) return known;
+    return [...root.querySelectorAll('button, [role="button"]')].find(b => label.test((b.innerText || b.textContent || '').trim())) || null;
+  };
+  const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+  const withEditor = dialogs.find(d => !!d.querySelector('textarea, [data-testid="tweetTextarea_0"], [role="textbox"][contenteditable="true"]'));
+  if (withEditor) {
+    const b = pick(withEditor);
+    if (b) return b;
+  }
+  for (const d of dialogs) {
+    const b = pick(d);
+    if (b) return b;
+  }
+  return pick(document);
+};`
+
+const composeEditorJS = "(() => {\n" + composeScriptHelper + `
+  const el = findComposeEditor();
   if (!el) return false;
   el.focus();
   return true;
 })()`
 
-const composeTextJS = `(() => {
-  const root = document.querySelector('[role="dialog"]') || document;
-  const el = root.querySelector('[data-testid="tweetTextarea_0"]') ||
-    root.querySelector('textarea[aria-label*="happening"]') ||
-    root.querySelector('textarea[placeholder*="happening"]') ||
-    root.querySelector('[role="textbox"][contenteditable="true"]') ||
-    root.querySelector('textarea');
+const composeTextJS = "(() => {\n" + composeScriptHelper + `
+  const el = findComposeEditor();
   if (!el) return '';
   if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return el.value || '';
   return el.innerText || el.textContent || '';
 })()`
 
-const composeButtonJS = `(() => {
-  const root = document.querySelector('[role="dialog"]') || document;
-  const el = root.querySelector('[data-testid="tweetButton"]') || root.querySelector('[data-testid="tweetButtonInline"]') ||
-    [...root.querySelectorAll('button, [role="button"]')].find(b => /^(Post|发帖|发布)$/i.test((b.innerText || b.textContent || '').trim()));
+const composeButtonJS = "(() => {\n" + composeScriptHelper + `
+  const el = findComposeSubmit();
   if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return null;
   const first = el.getBoundingClientRect();
   if (first.width <= 0 || first.height <= 0) return null;
@@ -55,6 +87,19 @@ const composeButtonJS = `(() => {
 // into the real compose page and reads the CreateTweet GraphQL response for the
 // new post id, so signing and cookies stay in the page.
 func (b *Browser) Post(ctx context.Context, text string, media []string) (Posted, error) {
+	return b.publish(ctx, composeURL, text, media)
+}
+
+// Reply publishes a reply to one X post through the owned browser.
+func (b *Browser) Reply(ctx context.Context, targetURL, text string, media []string) (Posted, error) {
+	id, err := replyTargetID(targetURL)
+	if err != nil {
+		return Posted{}, err
+	}
+	return b.publish(ctx, composeURL+"?in_reply_to="+id, text, media)
+}
+
+func (b *Browser) publish(ctx context.Context, composePage, text string, media []string) (Posted, error) {
 	text = strings.TrimSpace(text)
 	if text == "" && len(media) == 0 {
 		return Posted{}, fmt.Errorf("post text or media is required")
@@ -67,7 +112,7 @@ func (b *Browser) Post(ctx context.Context, text string, media []string) (Posted
 		return Posted{}, ErrLoginRequired
 	}
 	b.drainEvents()
-	if err := b.navigate(ctx, composeURL); err != nil {
+	if err := b.navigate(ctx, composePage); err != nil {
 		return Posted{}, err
 	}
 	if err := b.waitForTrue(ctx, composeEditorJS, 15*time.Second); err != nil {
@@ -82,13 +127,8 @@ func (b *Browser) Post(ctx context.Context, text string, media []string) (Posted
 			// Some React contenteditable builds ignore Input.insertText; fall back to
 			// the browser's own insertText command in the page.
 			encoded, _ := json.Marshal(text)
-			fallback := fmt.Sprintf(`(() => {
-  const root = document.querySelector('[role="dialog"]') || document;
-  const el = root.querySelector('[data-testid="tweetTextarea_0"]') ||
-    root.querySelector('textarea[aria-label*="happening"]') ||
-    root.querySelector('textarea[placeholder*="happening"]') ||
-    root.querySelector('[role="textbox"][contenteditable="true"]') ||
-    root.querySelector('textarea');
+			fallback := fmt.Sprintf("(() => {\n"+composeScriptHelper+`
+  const el = findComposeEditor();
   if (!el) return false;
   el.focus();
   if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -179,11 +219,20 @@ func (b *Browser) attachMedia(ctx context.Context, media []string) error {
 		return fmt.Errorf("enable DOM: %w", err)
 	}
 	raw, err := b.ws.send(ctx, "Runtime.evaluate", map[string]any{
-		"expression": `(() => {
-  const root = document.querySelector('[role="dialog"]') || document;
-  return root.querySelector('[data-testid="fileInput"]') ||
-    root.querySelector('input[type="file"]') ||
-    document.querySelector('input[type="file"]');
+		"expression": "(() => {\n" + composeScriptHelper + `
+  const editor = findComposeEditor();
+  if (editor) {
+    const d = editor.closest('[role="dialog"]');
+    if (d) {
+      const input = d.querySelector('[data-testid="fileInput"]') || d.querySelector('input[type="file"]');
+      if (input) return input;
+    }
+  }
+  for (const d of document.querySelectorAll('[role="dialog"]')) {
+    const input = d.querySelector('[data-testid="fileInput"]') || d.querySelector('input[type="file"]');
+    if (input) return input;
+  }
+  return document.querySelector('[data-testid="fileInput"]') || document.querySelector('input[type="file"]');
 })()`,
 		"objectGroup":   "x-media",
 		"returnByValue": false,
@@ -332,7 +381,7 @@ func (b *Browser) waitForPostButton(ctx context.Context, timeout time.Duration) 
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return 0, 0, fmt.Errorf("timed out waiting for the X Post button (is the compose page ready?)")
+	return 0, 0, fmt.Errorf("timed out waiting for the X Post/Reply button (is the compose page ready?)")
 }
 
 func (b *Browser) clickAt(ctx context.Context, x, y float64) error {
@@ -489,6 +538,44 @@ func decodeCDPBody(raw json.RawMessage) ([]byte, bool, error) {
 func isCreateTweetResponse(url string) bool {
 	u := strings.ToLower(url)
 	return strings.Contains(u, "/graphql/") && strings.Contains(u, "createtweet")
+}
+
+func replyTargetID(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("reply target URL is required")
+	}
+	if isDigits(raw) {
+		return raw, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("invalid X post URL %q", raw)
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com":
+	default:
+		return "", fmt.Errorf("not an X post URL %q", raw)
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for i, part := range parts {
+		if part == "status" && i+1 < len(parts) && isDigits(parts[i+1]) {
+			return parts[i+1], nil
+		}
+	}
+	return "", fmt.Errorf("X post URL has no status id: %q", raw)
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func parseCreateTweet(data []byte) (Posted, bool, error) {

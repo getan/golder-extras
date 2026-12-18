@@ -31,6 +31,7 @@ type TUI struct {
 	msg            string
 	postInput      textinput.Model
 	posting        bool
+	replyURL       string
 }
 
 type tuiStatusMsg struct {
@@ -51,6 +52,7 @@ type tuiActionMsg struct {
 type tuiPostDoneMsg struct {
 	posted Posted
 	er     error
+	reply  bool
 }
 
 type tuiTickMsg time.Time
@@ -135,6 +137,62 @@ func (m *TUI) postTweet(text string) tea.Cmd {
 	}
 }
 
+// replyTweet publishes a reply to the selected post. The local Enter keypress
+// requests and consumes the confirmation ticket in one terminal action.
+func (m *TUI) replyTweet(url, text string) tea.Cmd {
+	return func() tea.Msg {
+		var conf Confirmation
+		if err := CallOnce(m.ctx, m.state, "reply", replyParams{URL: url, Text: text}, &conf); err != nil {
+			return tuiPostDoneMsg{er: err, reply: true}
+		}
+		var ok map[string]bool
+		if err := CallOnce(m.ctx, m.state, "confirm",
+			confirmParams{ID: conf.ID, Approve: true}, &ok); err != nil {
+			return tuiPostDoneMsg{er: err, reply: true}
+		}
+		var posted Posted
+		if err := CallOnce(m.ctx, m.state, "reply",
+			replyParams{URL: url, Text: text, ConfirmID: conf.ID}, &posted); err != nil {
+			return tuiPostDoneMsg{er: err, reply: true}
+		}
+		return tuiPostDoneMsg{posted: posted, reply: true}
+	}
+}
+
+func (m *TUI) startPost() tea.Cmd {
+	m.posting = true
+	m.replyURL = ""
+	m.postInput.Placeholder = "发布纯文本帖子…"
+	m.postInput.Prompt = "✎ "
+	m.postInput.Reset()
+	return m.postInput.Focus()
+}
+
+func (m *TUI) startReply() tea.Cmd {
+	if m.cursor < 0 || m.cursor >= len(m.posts) {
+		return nil
+	}
+	p := m.posts[m.cursor]
+	if strings.TrimSpace(p.URL) == "" {
+		m.msg = "当前帖子没有可回复的链接"
+		return nil
+	}
+	m.posting = true
+	m.replyURL = p.URL
+	who := strings.TrimSpace(p.Handle)
+	if who == "" {
+		who = strings.TrimSpace(p.Author)
+	}
+	if who != "" {
+		m.postInput.Placeholder = "回复 @" + who + "…"
+	} else {
+		m.postInput.Placeholder = "写评论…"
+	}
+	m.postInput.Prompt = "↩ "
+	m.postInput.Reset()
+	return m.postInput.Focus()
+}
+
 func (m *TUI) openSelected() tea.Cmd {
 	if m.cursor < 0 || m.cursor >= len(m.posts) {
 		return nil
@@ -202,7 +260,11 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showErr(msg.er)
 		} else {
 			m.clearErr()
-			m.msg = "已发布: " + msg.posted.URL
+			if msg.reply {
+				m.msg = "已评论: " + msg.posted.URL
+			} else {
+				m.msg = "已发布: " + msg.posted.URL
+			}
 		}
 		return m, nil
 	case tuiTickMsg:
@@ -226,15 +288,25 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "esc":
 			m.posting = false
+			m.replyURL = ""
 			m.postInput.Blur()
 			return m, nil
 		case "enter":
 			text := strings.TrimSpace(m.postInput.Value())
+			replyURL := m.replyURL
 			m.posting = false
+			m.replyURL = ""
 			m.postInput.Blur()
 			if text == "" {
-				m.msg = "发布内容为空"
+				if replyURL != "" {
+					m.msg = "评论内容为空"
+				} else {
+					m.msg = "发布内容为空"
+				}
 				return m, nil
+			}
+			if replyURL != "" {
+				return m, m.replyTweet(replyURL, text)
 			}
 			return m, m.postTweet(text)
 		}
@@ -255,9 +327,9 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, m.login()
 	case "p":
-		m.posting = true
-		m.postInput.Reset()
-		return m, m.postInput.Focus()
+		return m, m.startPost()
+	case "c":
+		return m, m.startReply()
 	case "j", "down":
 		if m.detail {
 			m.scrollDetail(1)
@@ -365,7 +437,7 @@ func (m *TUI) View() string {
 		session += " · 加载中…"
 	}
 	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("X 推荐流"),
-		styleDim.Render(session), styleDim.Render("enter 详情 · o 打开 · r 刷新 · l 登录 · p 发帖 · j/k 移动 · q 退出"))
+		styleDim.Render(session), styleDim.Render("enter 详情 · c 评论 · o 打开 · r 刷新 · l 登录 · p 发帖 · j/k 移动 · q 退出"))
 
 	per := m.postsPerPage()
 	m.clamp()
@@ -392,7 +464,11 @@ func (m *TUI) View() string {
 		}
 	}
 	if m.posting {
-		b.WriteString(clipDisplay(m.postInput.View()+"  (Enter 发布 · Esc 取消)", maxInt(m.width, 10)))
+		hint := "(Enter 发布 · Esc 取消)"
+		if m.replyURL != "" {
+			hint = "(Enter 评论 · Esc 取消)"
+		}
+		b.WriteString(clipDisplay(m.postInput.View()+"  "+hint, maxInt(m.width, 10)))
 		return padToHeight(b.String(), m.height)
 	}
 	b.WriteString(clipDisplay(m.statusText(), maxInt(m.width, 10)))
@@ -497,13 +573,18 @@ func (m *TUI) detailView() string {
 	if maxScroll > 0 {
 		title += fmt.Sprintf(" · %d%%", (m.detailScroll*100)/maxScroll)
 	}
-	fmt.Fprintf(&b, "%s  %s\n", styleTitle.Render(title), styleDim.Render("Esc 返回 · o 浏览器打开 · j/k 滚动"))
+	fmt.Fprintf(&b, "%s  %s\n", styleTitle.Render(title), styleDim.Render("Esc 返回 · o 浏览器打开 · c 评论 · j/k 滚动"))
 	for i := 0; i < bodyH; i++ {
 		idx := m.detailScroll + i
 		if idx < len(lines) {
 			b.WriteString(lines[idx])
 		}
 		b.WriteString("\n")
+	}
+	if m.posting {
+		hint := "(Enter 评论 · Esc 取消)"
+		b.WriteString(clipDisplay(m.postInput.View()+"  "+hint, width))
+		return padToHeight(b.String(), m.height)
 	}
 	status := m.statusText()
 	if maxScroll > 0 {

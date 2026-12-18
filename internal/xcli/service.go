@@ -260,6 +260,22 @@ func (s *Service) Post(ctx context.Context, text string, media []string) (Posted
 	return posted, nil
 }
 
+// Reply publishes a reply to one X post through the logged-in browser.
+func (s *Service) Reply(ctx context.Context, targetURL, text string, media []string) (Posted, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Posted{}, err
+	}
+	posted, err := b.Reply(ctx, targetURL, text, media)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return Posted{}, err
+	}
+	return posted, nil
+}
+
 // Login opens x.com/login in an owned visible Chrome window, replacing a
 // headless browser when needed. The caller polls Status until the person
 // completes the login (including 2FA).
