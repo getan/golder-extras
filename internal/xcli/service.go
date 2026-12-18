@@ -108,6 +108,47 @@ func (s *Service) ensureBrowserHeaded(ctx context.Context) (*Browser, error) {
 	return b, nil
 }
 
+var (
+	xImportVerifyWindow = 15 * time.Second
+	xImportVerifyPoll   = 200 * time.Millisecond
+)
+
+func waitForImportLogin(ctx context.Context, window, poll time.Duration, loggedIn func(context.Context) (bool, error)) error {
+	deadline := time.Now().Add(window)
+	var lastErr error
+	for {
+		logged, err := loggedIn(ctx)
+		if err == nil && logged {
+			return nil
+		}
+		if err != nil {
+			if isConnectionError(err) {
+				return err
+			}
+			lastErr = err
+		}
+		if !time.Now().Before(deadline) {
+			if lastErr != nil {
+				return fmt.Errorf("%w: %v", ErrLoginRequired, lastErr)
+			}
+			return ErrLoginRequired
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(poll):
+		}
+	}
+}
+
+func (s *Service) verifyImportedLogin(ctx context.Context, b *Browser) error {
+	err := waitForImportLogin(ctx, xImportVerifyWindow, xImportVerifyPoll, b.LoggedIn)
+	if isConnectionError(err) {
+		s.dropBrowser()
+	}
+	return err
+}
+
 func (s *Service) dropBrowser() {
 	if s.browser != nil {
 		_ = s.browser.Close()
@@ -184,15 +225,8 @@ func (s *Service) ImportCookies(ctx context.Context, cookies []BrowserCookie) (S
 		}
 		return s.Status(ctx), err
 	}
-	logged, err := b.LoggedIn(ctx)
-	if err != nil {
-		if isConnectionError(err) {
-			s.dropBrowser()
-		}
-		return s.Status(ctx), err
-	}
-	if !logged {
-		return s.Status(ctx), fmt.Errorf("verify imported X session: not logged in")
+	if err := s.verifyImportedLogin(ctx, b); err != nil {
+		return s.Status(ctx), fmt.Errorf("verify imported X session: %w", err)
 	}
 	return s.Status(ctx), nil
 }

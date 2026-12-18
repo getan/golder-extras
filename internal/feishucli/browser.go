@@ -812,7 +812,15 @@ func (b *Browser) ImportCookies(ctx context.Context, cookies []BrowserCookie) er
 		map[string]any{"cookies": params}, nil); err != nil {
 		return fmt.Errorf("set imported cookies: %w", err)
 	}
-	return b.navigate(ctx, target)
+	if err := b.navigate(ctx, target); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if b.logf != nil {
+			b.logf("feishu: post-import navigation did not settle: %v", err)
+		}
+	}
+	return nil
 }
 
 // Open navigates the tab to another Feishu page.

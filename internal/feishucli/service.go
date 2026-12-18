@@ -185,6 +185,72 @@ func (s *Service) requireLoggedIn(ctx context.Context, b *Browser) error {
 	}
 }
 
+var (
+	feishuImportVerifyWindow   = 15 * time.Second
+	feishuImportReenterDelay   = 2 * time.Second
+	feishuImportReenterPeriod  = 4 * time.Second
+	feishuImportReenterTimeout = 4 * time.Second
+	feishuImportPollInterval   = domPollInterval
+)
+
+type importedLoginBrowser interface {
+	LoggedIn(context.Context) (bool, error)
+	navigate(context.Context, string) error
+}
+
+// verifyImportedLogin verifies cookies exported from a browser pane. Feishu can
+// briefly bounce through accounts/passport pages while the headless SPA
+// settles, so a transient login-page hit is not treated as final failure: keep
+// polling for the messenger-ready state and periodically retry the messenger
+// URL until the verification window elapses.
+func (s *Service) verifyImportedLogin(ctx context.Context, b importedLoginBrowser) error {
+	target, err := requireMessengerURL(s.state)
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(feishuImportVerifyWindow)
+	nextReenter := time.Now().Add(feishuImportReenterDelay)
+	var lastErr error
+	for {
+		logged, logErr := b.LoggedIn(ctx)
+		if logErr == nil && logged {
+			return nil
+		}
+		if logErr != nil {
+			if isConnectionError(logErr) {
+				s.dropBrowser()
+				return logErr
+			}
+			lastErr = logErr
+		}
+		now := time.Now()
+		if !now.Before(deadline) {
+			if lastErr != nil {
+				return fmt.Errorf("%w: %v", ErrLoginRequired, lastErr)
+			}
+			return ErrLoginRequired
+		}
+		if !now.Before(nextReenter) {
+			navCtx, cancel := context.WithTimeout(ctx, feishuImportReenterTimeout)
+			navErr := b.navigate(navCtx, target)
+			cancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if navErr != nil && isConnectionError(navErr) {
+				s.dropBrowser()
+				return navErr
+			}
+			nextReenter = time.Now().Add(feishuImportReenterPeriod)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(feishuImportPollInterval):
+		}
+	}
+}
+
 // requireMessengerAndLogin returns the tab to the messenger page when it is on
 // an unrelated page (login pages are left alone), then verifies the messenger
 // view is loaded and signed in. Status polling never calls it: Status stays
@@ -337,7 +403,7 @@ func (s *Service) ImportCookies(ctx context.Context, cookies []BrowserCookie) (S
 		}
 		return s.Status(ctx), err
 	}
-	if err := s.requireLoggedIn(ctx, b); err != nil {
+	if err := s.verifyImportedLogin(ctx, b); err != nil {
 		if isConnectionError(err) {
 			s.dropBrowser()
 		}
