@@ -2,7 +2,13 @@ package feishucli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,6 +40,10 @@ type TUI struct {
 	searching     bool
 	search        textinput.Model
 	msgScroll     int
+	imageCursor   int
+	imageLoading  bool
+	imagePaths    map[string]string
+	preview       func(string) tea.Cmd
 	err           error
 	errTicks      int
 	msg           string
@@ -65,6 +75,16 @@ type tuiActionMsg struct {
 
 type tuiTickMsg time.Time
 
+type tuiImageMsg struct {
+	url string
+	res ImageResult
+	er  error
+}
+
+type tuiPreviewDoneMsg struct {
+	er error
+}
+
 // RunTUI starts the full-screen client.
 func RunTUI(ctx context.Context, state State) error {
 	m := newTUI(ctx, state)
@@ -82,7 +102,16 @@ func newTUI(ctx context.Context, state State) *TUI {
 	si.CharLimit = 100
 	si.Prompt = "搜索 "
 	si.Width = 16
-	return &TUI{ctx: ctx, state: state, active: -1, input: ti, search: si}
+	return &TUI{
+		ctx:         ctx,
+		state:       state,
+		active:      -1,
+		input:       ti,
+		search:      si,
+		imageCursor: -1,
+		imagePaths:  map[string]string{},
+		preview:     launchImagePreview,
+	}
 }
 
 func (m *TUI) Init() tea.Cmd {
@@ -206,7 +235,47 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.active = msg.res.ChatIndex
 		m.messages = msg.res.Messages
 		m.msgScroll = 0
+		m.imageLoading = false
+		refs := m.imageRefs()
+		if len(refs) > 0 {
+			m.imageCursor = len(refs) - 1
+		} else {
+			m.imageCursor = -1
+		}
 		m.msg = fmt.Sprintf("%s · %d 条消息", msg.res.Chat, len(m.messages))
+		if len(refs) > 0 {
+			m.msg += fmt.Sprintf(" · %d 张图片（[ / ] 选图，o 查看）", len(refs))
+		}
+		return m, nil
+	case tuiImageMsg:
+		m.imageLoading = false
+		if msg.er != nil {
+			m.showErr(msg.er)
+			return m, nil
+		}
+		path, err := m.storeImageFile(msg.url, msg.res)
+		if err != nil {
+			m.showErr(err)
+			return m, nil
+		}
+		if m.imagePaths == nil {
+			m.imagePaths = map[string]string{}
+		}
+		m.imagePaths[msg.url] = path
+		m.clearErr()
+		m.msg = "图片预览 · 按任意键返回"
+		preview := m.preview
+		if preview == nil {
+			preview = launchImagePreview
+		}
+		return m, preview(path)
+	case tuiPreviewDoneMsg:
+		if msg.er != nil {
+			m.showErr(msg.er)
+			return m, nil
+		}
+		m.clearErr()
+		m.msg = "图片预览已关闭"
 		return m, nil
 	case tuiSentMsg:
 		if msg.er != nil {
@@ -342,6 +411,32 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if chat, ok := m.selectedChat(); ok {
 			return m.openChat(chat)
 		}
+	case "[", "]":
+		refs := m.imageRefs()
+		if len(refs) == 0 {
+			m.msg = "当前会话没有图片"
+			return m, nil
+		}
+		if m.imageCursor < 0 || m.imageCursor >= len(refs) {
+			m.imageCursor = len(refs) - 1
+		} else if msg.String() == "]" {
+			m.imageCursor = (m.imageCursor + 1) % len(refs)
+		} else {
+			m.imageCursor = (m.imageCursor - 1 + len(refs)) % len(refs)
+		}
+		m.scrollToImage(m.imageCursor)
+		m.msg = fmt.Sprintf("图片 %d/%d · [ / ] 切换 · o 查看", m.imageCursor+1, len(refs))
+		return m, nil
+	case "o":
+		refs := m.imageRefs()
+		if len(refs) == 0 {
+			m.msg = "当前会话没有图片"
+			return m, nil
+		}
+		if m.imageCursor < 0 || m.imageCursor >= len(refs) {
+			m.imageCursor = len(refs) - 1
+		}
+		return m.openImage(refs[m.imageCursor])
 	case "i":
 		if len(m.chats) == 0 {
 			m.msg = "没有可发送的会话"
@@ -418,6 +513,8 @@ func (m *TUI) openChat(chat Chat) (tea.Model, tea.Cmd) {
 	}
 	m.clamp()
 	m.msgScroll = 0
+	m.imageCursor = -1
+	m.imageLoading = false
 	m.autoTried = true
 	m.loading = true
 	return m, m.loadMessages(chat.Index)
@@ -485,6 +582,11 @@ func (m *TUI) mouse(ev tea.MouseEvent) (tea.Model, tea.Cmd) {
 		idx := m.chatListStart(chatRows) + row
 		if row >= 0 && row < chatRows && idx >= 0 && idx < len(visible) {
 			return m.openChat(visible[idx])
+		}
+	}
+	if !m.searching && !m.composing {
+		if ref, ok := m.imageHitAt(ev.X, ev.Y); ok {
+			return m.openImage(ref)
 		}
 	}
 	if m.searching {
@@ -598,6 +700,13 @@ func (m *TUI) View() string {
 	if msgInfo.maxUp > 0 {
 		rightHeader += fmt.Sprintf(" · %d%%", msgInfo.percent())
 	}
+	if refs := m.imageRefs(); len(refs) > 0 {
+		cur := m.imageCursor
+		if cur < 0 || cur >= len(refs) {
+			cur = len(refs) - 1
+		}
+		rightHeader += fmt.Sprintf(" · 图 %d/%d", cur+1, len(refs))
+	}
 	rightHeaderCell := padDisplay(stylePaneTitle.Render(clipDisplay(rightHeader, rightW)), rightW)
 	bodyRows = append(bodyRows, leftHeaderCell+styleDim.Render("│")+rightHeaderCell)
 
@@ -691,9 +800,69 @@ func (m *TUI) chatCell(c Chat, visibleIndex, width int) string {
 	}
 }
 
+type tuiImageRef struct {
+	Index      int
+	MessageIdx int
+	ImageIdx   int
+	URL        string
+}
+
+type tuiImageLine struct {
+	Ref       tuiImageRef
+	ButtonCol int
+	ButtonW   int
+}
+
+func (m *TUI) imageRefs() []tuiImageRef {
+	var refs []tuiImageRef
+	for mi, msg := range m.messages {
+		for ii, url := range msg.Images {
+			refs = append(refs, tuiImageRef{
+				Index:      len(refs),
+				MessageIdx: mi,
+				ImageIdx:   ii,
+				URL:        url,
+			})
+		}
+	}
+	return refs
+}
+
+func imagePlaceholderLine(label string, selected bool, width int) (string, int, int) {
+	button := "[显示]"
+	buttonW := lipgloss.Width(button)
+	buttonStyle := styleOpened
+	if selected {
+		buttonStyle = styleActive
+	}
+	if width < buttonW {
+		return clipDisplay(button, maxInt(width, 1)), 0, 0
+	}
+	room := width - buttonW
+	if room <= 0 {
+		return buttonStyle.Render(button), 0, buttonW
+	}
+	prefix := label
+	if lipgloss.Width(prefix) > room-1 {
+		prefix = clipDisplay(prefix, maxInt(room-1, 0))
+	}
+	if lipgloss.Width(prefix) < room {
+		prefix += " "
+	}
+	prefix = clipDisplay(prefix, room)
+	return styleDim.Render(prefix) + buttonStyle.Render(button), lipgloss.Width(prefix), buttonW
+}
+
 func (m *TUI) messageLines(width int) []string {
+	lines, _ := m.messageLinesWithImages(width)
+	return lines
+}
+
+func (m *TUI) messageLinesWithImages(width int) ([]string, map[int]tuiImageLine) {
 	inner := maxInt(width-2, 4)
 	var lines []string
+	hits := make(map[int]tuiImageLine)
+	imageIndex := 0
 	for i, msg := range m.messages {
 		who := msg.Sender
 		if who == "" {
@@ -711,14 +880,38 @@ func (m *TUI) messageLines(width int) []string {
 			head += "  " + msg.Time
 		}
 		lines = append(lines, headerStyle.Render(clipDisplay(head, width)))
-		for _, l := range wrapDisplay(strings.TrimSpace(msg.Text), inner) {
-			lines = append(lines, "  "+l)
+		if text := strings.TrimSpace(msg.Text); text != "" {
+			for _, l := range wrapDisplay(text, inner) {
+				lines = append(lines, "  "+l)
+			}
+		}
+		for j := range msg.Images {
+			label := "  [图片]"
+			if len(msg.Images) > 1 {
+				label = fmt.Sprintf("  [图片 %d/%d]", j+1, len(msg.Images))
+			}
+			line, buttonCol, buttonW := imagePlaceholderLine(label, imageIndex == m.imageCursor, width)
+			lineIdx := len(lines)
+			lines = append(lines, line)
+			if buttonW > 0 {
+				hits[lineIdx] = tuiImageLine{
+					Ref: tuiImageRef{
+						Index:      imageIndex,
+						MessageIdx: i,
+						ImageIdx:   j,
+						URL:        msg.Images[j],
+					},
+					ButtonCol: buttonCol,
+					ButtonW:   buttonW,
+				}
+			}
+			imageIndex++
 		}
 		if i < len(m.messages)-1 {
 			lines = append(lines, "")
 		}
 	}
-	return lines
+	return lines, hits
 }
 
 type messageScrollInfo struct {
@@ -749,16 +942,164 @@ func (m *TUI) messageContentWidth(rightW int) int {
 	return maxInt(rightW, 1)
 }
 
-func (m *TUI) allMessageLines(rightW int) []string {
+func (m *TUI) allMessageLinesWithImages(rightW int) ([]string, map[int]tuiImageLine) {
 	width := m.messageContentWidth(rightW)
 	switch {
 	case len(m.messages) > 0:
-		return m.messageLines(width)
+		return m.messageLinesWithImages(width)
 	case m.loading:
-		return []string{styleDim.Render(clipDisplay("  正在加载消息…", width))}
+		return []string{styleDim.Render(clipDisplay("  正在加载消息…", width))}, nil
 	default:
-		return []string{styleDim.Render(clipDisplay("  选择左侧会话，按 Enter 查看消息", width))}
+		return []string{styleDim.Render(clipDisplay("  选择左侧会话，按 Enter 查看消息", width))}, nil
 	}
+}
+
+func (m *TUI) allMessageLines(rightW int) []string {
+	lines, _ := m.allMessageLinesWithImages(rightW)
+	return lines
+}
+
+func (m *TUI) messageWindow(totalLines, contentH int) (start, up, maxUp int) {
+	maxUp = maxInt(totalLines-contentH, 0)
+	up = m.msgScroll
+	if up < 0 {
+		up = 0
+	}
+	if up > maxUp {
+		up = maxUp
+	}
+	start = totalLines - up - contentH
+	if start < 0 {
+		start = 0
+	}
+	if start > totalLines {
+		start = totalLines
+	}
+	return start, up, maxUp
+}
+
+func (m *TUI) scrollToImage(index int) {
+	_, contentH, _, _, rightW := m.layoutMetrics()
+	if contentH <= 0 {
+		return
+	}
+	lines, hits := m.allMessageLinesWithImages(rightW)
+	lineIdx := -1
+	for li, hit := range hits {
+		if hit.Ref.Index == index {
+			lineIdx = li
+			break
+		}
+	}
+	if lineIdx < 0 {
+		return
+	}
+	start, _, maxUp := m.messageWindow(len(lines), contentH)
+	if lineIdx < start {
+		m.msgScroll = len(lines) - contentH - lineIdx
+	} else if lineIdx >= start+contentH {
+		m.msgScroll = len(lines) - lineIdx - 1
+	}
+	if m.msgScroll < 0 {
+		m.msgScroll = 0
+	}
+	if m.msgScroll > maxUp {
+		m.msgScroll = maxUp
+	}
+}
+
+func (m *TUI) imageHitAt(x, y int) (tuiImageRef, bool) {
+	_, contentH, composerTop, leftW, rightW := m.layoutMetrics()
+	if contentH <= 0 || y < 2 || y >= composerTop || x <= leftW {
+		return tuiImageRef{}, false
+	}
+	row := y - 2
+	if row < 0 || row >= contentH {
+		return tuiImageRef{}, false
+	}
+	offset := x - (leftW + 1)
+	if offset < 0 || offset >= rightW {
+		return tuiImageRef{}, false
+	}
+	lines, hits := m.allMessageLinesWithImages(rightW)
+	start, _, _ := m.messageWindow(len(lines), contentH)
+	hit, ok := hits[start+row]
+	if !ok {
+		return tuiImageRef{}, false
+	}
+	if offset < hit.ButtonCol || offset >= hit.ButtonCol+hit.ButtonW {
+		return tuiImageRef{}, false
+	}
+	return hit.Ref, true
+}
+
+func (m *TUI) openImage(ref tuiImageRef) (tea.Model, tea.Cmd) {
+	m.imageCursor = ref.Index
+	preview := m.preview
+	if preview == nil {
+		preview = launchImagePreview
+	}
+	if path := m.imagePaths[ref.URL]; path != "" {
+		if _, err := os.Stat(path); err == nil {
+			m.msg = "图片预览 · 按任意键返回"
+			return m, preview(path)
+		}
+	}
+	if m.imageLoading {
+		return m, nil
+	}
+	m.imageLoading = true
+	m.msg = "正在加载图片…"
+	return m, m.loadImage(ref.URL)
+}
+
+func (m *TUI) loadImage(url string) tea.Cmd {
+	return func() tea.Msg {
+		var res ImageResult
+		err := CallOnce(m.ctx, m.state, "image", map[string]string{"url": url}, &res)
+		return tuiImageMsg{url: url, res: res, er: err}
+	}
+}
+
+func (m *TUI) storeImageFile(url string, res ImageResult) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(res.Data)
+	if err != nil {
+		return "", fmt.Errorf("decode image: %w", err)
+	}
+	if len(raw) < 8 || string(raw[:8]) != "\x89PNG\r\n\x1a\n" {
+		return "", fmt.Errorf("image preview is not PNG")
+	}
+	dir := filepath.Join(m.state.Dir, "cache", "images")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create image cache: %w", err)
+	}
+	sum := sha256.Sum256([]byte(url))
+	path := filepath.Join(dir, hex.EncodeToString(sum[:12])+".png")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return "", fmt.Errorf("write image preview: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("write image preview: %w", err)
+	}
+	return path, nil
+}
+
+func launchImagePreview(path string) tea.Cmd {
+	if !KittyGraphicsSupported() {
+		return func() tea.Msg {
+			return tuiPreviewDoneMsg{er: fmt.Errorf("当前终端不支持 Kitty 图形协议（可设置 GOLDER_FEISHU_KITTY=1 强制尝试）")}
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return func() tea.Msg { return tuiPreviewDoneMsg{er: err} }
+	}
+	cmd := exec.Command(exe, "__image-preview", path)
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		return tuiPreviewDoneMsg{er: err}
+	})
 }
 
 func (m *TUI) messagePane(rightW, contentH int) ([]string, messageScrollInfo) {
@@ -767,21 +1108,7 @@ func (m *TUI) messagePane(rightW, contentH int) ([]string, messageScrollInfo) {
 		return cells, messageScrollInfo{}
 	}
 	lines := m.allMessageLines(rightW)
-	maxUp := maxInt(len(lines)-contentH, 0)
-	up := m.msgScroll
-	if up < 0 {
-		up = 0
-	}
-	if up > maxUp {
-		up = maxUp
-	}
-	start := len(lines) - up - contentH
-	if start < 0 {
-		start = 0
-	}
-	if start > len(lines) {
-		start = len(lines)
-	}
+	start, up, maxUp := m.messageWindow(len(lines), contentH)
 	contentW := m.messageContentWidth(rightW)
 	barW := rightW - contentW
 

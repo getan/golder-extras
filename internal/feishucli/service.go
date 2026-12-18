@@ -13,6 +13,7 @@ type Service struct {
 	state   State
 	logf    func(string, ...any)
 	browser *Browser
+	images  map[string]ImageResult
 
 	browserErr string
 	lastChats  int

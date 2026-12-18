@@ -172,6 +172,21 @@ const messagesJS = `(() => {
   };
   const textOf = el => el ? (el.innerText || el.textContent || '').replace(/\u00a0/g, ' ').trim() : '';
   const visible = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+  const imagesOf = root => {
+    if (!root) return [];
+    const out = [];
+    const seen = new Set();
+    for (const img of root.querySelectorAll('img')) {
+      if (img.closest('[class*="avatar"], [class*="Avatar"]')) continue;
+      if (/avatar/i.test(img.className || '')) continue;
+      const u = (img.currentSrc || img.src || img.getAttribute('data-src') || '').trim();
+      if (!u || seen.has(u)) continue;
+      seen.add(u);
+      out.push(u);
+      if (out.length >= 20) break;
+    }
+    return out;
+  };
   const timeRe = /^(?:昨天|前天|(?:星期|周)[一二三四五六日天])?\s*\d{1,2}:\d{2}(?::\d{2})?$|^\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}$/;
   let els = [...document.querySelectorAll('.js-message-item')];
   if (els.length) {
@@ -213,13 +228,14 @@ const messagesJS = `(() => {
       '.richTextContainer',
       '[class*="richTextContainer"]'
     ]);
+    const images = imagesOf(contentEl || el);
     let body = contentEl ? textOf(contentEl) : '';
-    if (!body) {
+    if (!body && images.length === 0) {
       const lines = textOf(el).split('\n').map(s => s.trim()).filter(Boolean);
       body = lines.filter(l => l !== sender && l !== time && l !== chatTitle && !timeRe.test(l)).join(' ');
     }
-    if (!body) continue;
-    items.push({sender, time, text: body, self});
+    if (!body && images.length === 0) continue;
+    items.push({sender, time, text: body, self, images});
   }
   return JSON.stringify(items);
 })()`
@@ -356,10 +372,11 @@ func ParseMessages(raw string) ([]Message, error) {
 		return []Message{}, nil
 	}
 	var items []struct {
-		Sender string `json:"sender"`
-		Time   string `json:"time"`
-		Text   string `json:"text"`
-		Self   bool   `json:"self"`
+		Sender string   `json:"sender"`
+		Time   string   `json:"time"`
+		Text   string   `json:"text"`
+		Self   bool     `json:"self"`
+		Images []string `json:"images"`
 	}
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
 		return nil, fmt.Errorf("decode messages: %w", err)
@@ -367,19 +384,39 @@ func ParseMessages(raw string) ([]Message, error) {
 	out := make([]Message, 0, len(items))
 	for _, it := range items {
 		text := strings.TrimSpace(it.Text)
-		if text == "" {
+		images := make([]string, 0, len(it.Images))
+		seen := make(map[string]struct{}, len(it.Images))
+		for _, raw := range it.Images {
+			u := strings.TrimSpace(raw)
+			if u == "" || len(u) > 8192 {
+				continue
+			}
+			if _, ok := seen[u]; ok {
+				continue
+			}
+			seen[u] = struct{}{}
+			images = append(images, u)
+			if len(images) >= 20 {
+				break
+			}
+		}
+		if text == "" && len(images) == 0 {
 			continue
 		}
 		if len(out) >= 200 {
 			break
 		}
-		out = append(out, Message{
+		msg := Message{
 			Index:  len(out),
 			Sender: strings.TrimSpace(it.Sender),
 			Time:   strings.TrimSpace(it.Time),
 			Text:   text,
 			Self:   it.Self,
-		})
+		}
+		if len(images) > 0 {
+			msg.Images = images
+		}
+		out = append(out, msg)
 	}
 	return out, nil
 }

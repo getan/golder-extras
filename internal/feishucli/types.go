@@ -14,11 +14,21 @@ type Chat struct {
 
 // Message is one message row in the active conversation.
 type Message struct {
-	Index  int    `json:"index"`
-	Sender string `json:"sender,omitempty"`
-	Time   string `json:"time,omitempty"`
-	Text   string `json:"text"`
-	Self   bool   `json:"self,omitempty"`
+	Index  int      `json:"index"`
+	Sender string   `json:"sender,omitempty"`
+	Time   string   `json:"time,omitempty"`
+	Text   string   `json:"text"`
+	Self   bool     `json:"self,omitempty"`
+	Images []string `json:"images,omitempty"`
+}
+
+// ImageResult is one message image fetched with the logged-in browser session
+// and normalized to PNG for TUI previews and MCP image content.
+type ImageResult struct {
+	MimeType string `json:"mime_type"`
+	Data     string `json:"data"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
 }
 
 // ChatListResult is the current sidebar snapshot.

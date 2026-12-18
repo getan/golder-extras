@@ -70,6 +70,27 @@ func TestParseMessagesEmptyAndInvalid(t *testing.T) {
 	}
 }
 
+func TestParseMessagesImages(t *testing.T) {
+	raw := `[{"sender":"张三","time":"10:01","text":"","self":false,"images":["blob:https://feishu.cn/a","blob:https://feishu.cn/a",""]},
+		{"sender":"我","time":"10:02","text":"看图","self":true,"images":["https://cdn.example/a.png"]}]`
+	messages, err := ParseMessages(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("got %d messages, want 2: %+v", len(messages), messages)
+	}
+	if got := messages[0].Images; len(got) != 1 || got[0] != "blob:https://feishu.cn/a" {
+		t.Fatalf("message[0].Images = %#v", got)
+	}
+	if messages[0].Text != "" {
+		t.Fatalf("image-only message text = %q, want empty", messages[0].Text)
+	}
+	if got := messages[1].Images; len(got) != 1 || got[0] != "https://cdn.example/a.png" || messages[1].Text != "看图" {
+		t.Fatalf("message[1] = %+v", messages[1])
+	}
+}
+
 func TestChatPointJSIndex(t *testing.T) {
 	expr := chatPointJS(7)
 	if !strings.Contains(expr, "__fsChatEls()[7]") {
@@ -92,7 +113,7 @@ func TestMessengerJSSelectors(t *testing.T) {
 	for _, want := range []string{
 		"sender", ".js-message-item", ".message-info-name", ".message-timestamp",
 		".message-content", "message-self", "message-is-p2p", "chatWindow_chatName",
-		"JSON.stringify",
+		"JSON.stringify", "imagesOf", "querySelectorAll('img')", "avatar", "images",
 	} {
 		if !strings.Contains(messagesJS, want) {
 			t.Errorf("messagesJS missing %q", want)

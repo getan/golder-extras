@@ -67,6 +67,9 @@ func (s *Server) Add(tools ...Tool) {
 			if err != nil {
 				return Error(err), nil
 			}
+			if res, ok := out.(*mcp.CallToolResult); ok {
+				return res, nil
+			}
 			return Result(out), nil
 		})
 	}

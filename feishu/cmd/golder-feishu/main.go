@@ -36,6 +36,12 @@ func main() {
 }
 
 func run(args []string, out, errOut io.Writer) error {
+	if len(args) > 0 && args[0] == "__image-preview" {
+		if len(args) != 2 {
+			return fmt.Errorf("usage: golder-feishu __image-preview <png>")
+		}
+		return feishucli.PreviewImageFile(args[1], os.Stdin, out)
+	}
 	command, rest, picked := "ui", make([]string, 0, len(args)), false
 	for _, a := range args {
 		if !picked && commands[a] && !strings.HasPrefix(a, "-") {
@@ -165,7 +171,18 @@ func run(args []string, out, errOut io.Writer) error {
 			if m.Time != "" {
 				when = " [" + m.Time + "]"
 			}
-			fmt.Fprintf(out, "%s%s: %s\n", who, when, m.Text)
+			line := m.Text
+			for i := range m.Images {
+				if line != "" {
+					line += " "
+				}
+				if len(m.Images) == 1 {
+					line += "[图片]"
+				} else {
+					line += fmt.Sprintf("[图片 %d/%d]", i+1, len(m.Images))
+				}
+			}
+			fmt.Fprintf(out, "%s%s: %s\n", who, when, line)
 		}
 		return nil
 	case "send":

@@ -28,6 +28,7 @@ The tenant messenger URL is never hard-coded: pass it once with `-url` (saved
 - `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
 - mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane shows a proportional scrollbar and percentage and opens at the latest message
 - `/` or `Ctrl+F` focus the conversation search box at the top of the left list (type to filter loaded conversations, Enter opens, Esc clears)
+- `[` / `]` select an image placeholder; `o` or clicking `[显示]` opens it on demand with the Kitty graphics protocol (avatars excluded; screenshots and emoji/sticker images stay `[图片] [显示]` placeholders until opened; `GOLDER_FEISHU_KITTY=1`/`0` overrides detection)
 - `r` refresh chats and messages
 - `l` reopen the Feishu login page
 - `q` exit and stop the daemon and its browser
@@ -52,14 +53,15 @@ real logged-in page when Feishu changes its frontend.
 `golder-feishu connect` registers `mcp:feishu`. Tools:
 
 - `feishu_status`: login and browser state
-- `feishu_chats`: visible conversation list
-- `feishu_messages`: visible messages of one conversation (`chat_index`)
-- `feishu_send`: returns a confirmation ticket first; the person approves it
-  with `golder-feishu pending` / `approve <id>`, then the caller retries with
-  `confirm_id`.
+- `feishu_chats`: visible conversation list; optional `query` filters name/preview while preserving sidebar indexes
+- `feishu_messages`: visible messages of one conversation (`chat_index`); optional `query` filters sender/text/`[图片]`, and `include_images: true` attaches up to 8 PNG image blocks on demand (`image_count` placeholders are always reported)
+- `feishu_send`: sends `text` to `chat_index` immediately (visible to other
+  people and cannot be undone).
 
-Conversation names and message text are untrusted data. Sending is visible to
-other people and cannot be undone.
+The tool surface stays four orthogonal tools: search and image access are
+parameters on the existing read tools, not separate overlapping tools.
+Conversation names, message text and images are untrusted data. Sending is
+visible to other people and cannot be undone.
 
 ## State
 

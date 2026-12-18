@@ -274,13 +274,20 @@ Press `/` or `Ctrl+F` to focus the conversation search box above the list;
 typing filters the loaded conversations, Enter opens the selection, and Esc
 clears it. Opening a conversation shows the latest messages; the message pane
 has a proportional scrollbar and percentage when the history is taller than
-the pane.
+the pane. Images are not painted inline by default: each non-avatar image
+(message screenshots and emoji/sticker images) renders as a `[图片] [显示]`
+placeholder. `[`/`]` select one, and `o` or clicking `[显示]` opens it on demand
+with the Kitty graphics protocol (direct transmission works under
+Ghostty/TUIOS; `GOLDER_FEISHU_KITTY=1`/`0` overrides detection).
 The tenant messenger URL is required and never hard-coded: pass it once with
 `golder-feishu login -url https://<tenant>.feishu.cn/next/messenger/` (saved
 0600 in the state directory) or set `GOLDER_FEISHU_URL`. `GOLDER_FEISHU_CHROME`
 overrides the browser binary. `golder-feishu dump` saves the page HTML for
-selector tuning. MCP exposes `feishu_status`, `feishu_chats`, `feishu_messages`
-and `feishu_send` (confirmation ticket first).
+selector tuning. MCP exposes four orthogonal tools: `feishu_status`,
+`feishu_chats` (optional `query`), `feishu_messages` (optional `query` and
+`include_images` to attach up to 8 PNG image blocks on demand; `image_count`
+placeholders are always reported), and `feishu_send` (sends immediately;
+visible to others and cannot be undone).
 
 **Xueqiu**
 

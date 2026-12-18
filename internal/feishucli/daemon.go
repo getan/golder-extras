@@ -94,6 +94,18 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				logf("messages %d: %d", p.ChatIndex, len(res.Messages))
 			}
 			return res, err
+		case "image":
+			var p imageParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			res, err := svc.Image(ctx, p.URL)
+			if err != nil {
+				logf("image: %v", err)
+			} else {
+				logf("image: %dx%d", res.Width, res.Height)
+			}
+			return res, err
 		case "send":
 			var p sendParams
 			if err := daemon.DecodeParams(req, &p); err != nil {
@@ -102,6 +114,15 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 			text := strings.TrimSpace(p.Text)
 			if text == "" {
 				return nil, fmt.Errorf("text is required")
+			}
+			if p.Direct {
+				sent, err := svc.Send(ctx, p.ChatIndex, text)
+				if err != nil {
+					logf("send: %v", err)
+					return nil, err
+				}
+				logf("send: chat #%d sent", p.ChatIndex)
+				return sent, nil
 			}
 			target := daemon.TargetText(fmt.Sprintf("%d\n%s", p.ChatIndex, text))
 			if p.ConfirmID == "" {
@@ -165,10 +186,15 @@ type chatParams struct {
 	ChatIndex int `json:"chat_index"`
 }
 
+type imageParams struct {
+	URL string `json:"url"`
+}
+
 type sendParams struct {
 	ChatIndex int    `json:"chat_index"`
 	Text      string `json:"text"`
 	ConfirmID string `json:"confirm_id,omitempty"`
+	Direct    bool   `json:"direct,omitempty"`
 }
 
 type confirmParams struct {
