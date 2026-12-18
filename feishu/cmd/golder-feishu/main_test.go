@@ -132,6 +132,31 @@ func TestLoginInPaneSyncsCookiesAndCloses(t *testing.T) {
 	}
 }
 
+func TestLoginInPaneImportedPendingIsNonFatal(t *testing.T) {
+	fastLoginPolling(t)
+	pane := &fakeLoginPane{
+		evalResults: []fakeEvalResult{{raw: `{"href":"https://example.feishu.cn/next/messenger/","ready":"true"}`}},
+		cookies:     []browserpane.Cookie{{Name: "sid", Value: "v1", Domain: ".feishu.cn"}},
+	}
+	var out bytes.Buffer
+	open := func(ctx context.Context, url string) (loginPane, error) { return pane, nil }
+	syncCookies := func(ctx context.Context, cookies []browserpane.Cookie) (feishucli.Status, error) {
+		return feishucli.Status{Browser: true, ImportPending: true}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	handled, err := loginInPane(ctx, &out, "https://example.feishu.cn/next/messenger/", open, syncCookies)
+	if !handled || err != nil {
+		t.Fatalf("loginInPane pending = %v, %v", handled, err)
+	}
+	if _, closed := pane.snapshot(); closed != 1 {
+		t.Fatalf("pane Close calls = %d, want 1", closed)
+	}
+	if !strings.Contains(out.String(), "登录会话已导入，后台浏览器仍在加载，稍后会自动生效。") {
+		t.Fatalf("pending output = %q", out.String())
+	}
+}
+
 func TestLoginInPaneFallsBackWhenOpenFails(t *testing.T) {
 	var out bytes.Buffer
 	open := func(ctx context.Context, url string) (loginPane, error) {

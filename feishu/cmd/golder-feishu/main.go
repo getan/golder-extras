@@ -350,11 +350,16 @@ func loginInPane(
 		if len(cookies) == 0 {
 			continue
 		}
-		if _, syncErr := syncCookies(ctx, cookies); syncErr != nil {
+		st, syncErr := syncCookies(ctx, cookies)
+		if syncErr != nil {
 			if ctx.Err() != nil {
 				return true, nil
 			}
 			return true, fmt.Errorf("同步飞书登录状态到后台浏览器失败: %w", syncErr)
+		}
+		if st.ImportPending {
+			fmt.Fprintln(out, "登录会话已导入，后台浏览器仍在加载，稍后会自动生效。")
+			return true, nil
 		}
 		fmt.Fprintln(out, "已检测到飞书登录状态。")
 		fmt.Fprintln(out, "登录会话已同步到后台浏览器。")

@@ -2,6 +2,7 @@ package feishucli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -186,30 +187,23 @@ func (s *Service) requireLoggedIn(ctx context.Context, b *Browser) error {
 }
 
 var (
-	feishuImportVerifyWindow   = 15 * time.Second
-	feishuImportReenterDelay   = 2 * time.Second
-	feishuImportReenterPeriod  = 4 * time.Second
-	feishuImportReenterTimeout = 4 * time.Second
-	feishuImportPollInterval   = domPollInterval
+	feishuImportVerifyWindow = 45 * time.Second
+	feishuImportPollInterval = domPollInterval
 )
+
+var errImportVerifyPending = errors.New("imported session is still loading")
 
 type importedLoginBrowser interface {
 	LoggedIn(context.Context) (bool, error)
-	navigate(context.Context, string) error
 }
 
-// verifyImportedLogin verifies cookies exported from a browser pane. Feishu can
-// briefly bounce through accounts/passport pages while the headless SPA
-// settles, so a transient login-page hit is not treated as final failure: keep
-// polling for the messenger-ready state and periodically retry the messenger
-// URL until the verification window elapses.
+// verifyImportedLogin verifies cookies exported from a browser pane by polling
+// for the messenger-ready state. It deliberately does not re-navigate: the
+// headless SPA and SSO redirect chain can take tens of seconds, and forcing a
+// reload would restart the slow load. When the window elapses it returns
+// errImportVerifyPending so cookie import can finish as a non-fatal warning.
 func (s *Service) verifyImportedLogin(ctx context.Context, b importedLoginBrowser) error {
-	target, err := requireMessengerURL(s.state)
-	if err != nil {
-		return err
-	}
 	deadline := time.Now().Add(feishuImportVerifyWindow)
-	nextReenter := time.Now().Add(feishuImportReenterDelay)
 	var lastErr error
 	for {
 		logged, logErr := b.LoggedIn(ctx)
@@ -218,30 +212,15 @@ func (s *Service) verifyImportedLogin(ctx context.Context, b importedLoginBrowse
 		}
 		if logErr != nil {
 			if isConnectionError(logErr) {
-				s.dropBrowser()
 				return logErr
 			}
 			lastErr = logErr
 		}
-		now := time.Now()
-		if !now.Before(deadline) {
+		if !time.Now().Before(deadline) {
 			if lastErr != nil {
-				return fmt.Errorf("%w: %v", ErrLoginRequired, lastErr)
+				return fmt.Errorf("%w: %v", errImportVerifyPending, lastErr)
 			}
-			return ErrLoginRequired
-		}
-		if !now.Before(nextReenter) {
-			navCtx, cancel := context.WithTimeout(ctx, feishuImportReenterTimeout)
-			navErr := b.navigate(navCtx, target)
-			cancel()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if navErr != nil && isConnectionError(navErr) {
-				s.dropBrowser()
-				return navErr
-			}
-			nextReenter = time.Now().Add(feishuImportReenterPeriod)
+			return errImportVerifyPending
 		}
 		select {
 		case <-ctx.Done():
@@ -406,6 +385,15 @@ func (s *Service) ImportCookies(ctx context.Context, cookies []BrowserCookie) (S
 	if err := s.verifyImportedLogin(ctx, b); err != nil {
 		if isConnectionError(err) {
 			s.dropBrowser()
+			return s.Status(ctx), fmt.Errorf("verify imported Feishu session: %w", err)
+		}
+		if errors.Is(err, errImportVerifyPending) {
+			return Status{
+				Browser:       true,
+				Profile:       s.profilePath(),
+				ImportPending: true,
+				Message:       "login cookies imported; background browser is still loading",
+			}, nil
 		}
 		return s.Status(ctx), fmt.Errorf("verify imported Feishu session: %w", err)
 	}

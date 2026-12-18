@@ -109,9 +109,11 @@ func (s *Service) ensureBrowserHeaded(ctx context.Context) (*Browser, error) {
 }
 
 var (
-	xImportVerifyWindow = 15 * time.Second
+	xImportVerifyWindow = 30 * time.Second
 	xImportVerifyPoll   = 200 * time.Millisecond
 )
+
+var errImportVerifyPending = errors.New("imported session is still loading")
 
 func waitForImportLogin(ctx context.Context, window, poll time.Duration, loggedIn func(context.Context) (bool, error)) error {
 	deadline := time.Now().Add(window)
@@ -129,9 +131,9 @@ func waitForImportLogin(ctx context.Context, window, poll time.Duration, loggedI
 		}
 		if !time.Now().Before(deadline) {
 			if lastErr != nil {
-				return fmt.Errorf("%w: %v", ErrLoginRequired, lastErr)
+				return fmt.Errorf("%w: %v", errImportVerifyPending, lastErr)
 			}
-			return ErrLoginRequired
+			return errImportVerifyPending
 		}
 		select {
 		case <-ctx.Done():
@@ -226,6 +228,14 @@ func (s *Service) ImportCookies(ctx context.Context, cookies []BrowserCookie) (S
 		return s.Status(ctx), err
 	}
 	if err := s.verifyImportedLogin(ctx, b); err != nil {
+		if errors.Is(err, errImportVerifyPending) {
+			return Status{
+				Browser:       true,
+				Profile:       s.profilePath(),
+				ImportPending: true,
+				Message:       "login cookies imported; background browser is still loading",
+			}, nil
+		}
 		return s.Status(ctx), fmt.Errorf("verify imported X session: %w", err)
 	}
 	return s.Status(ctx), nil

@@ -33,8 +33,8 @@ func TestWaitForXhsImportLoginTimesOut(t *testing.T) {
 	err := waitForImportLogin(context.Background(), 20*time.Millisecond, time.Millisecond, func(context.Context) (bool, error) {
 		return false, nil
 	})
-	if !errors.Is(err, ErrLoginRequired) {
-		t.Fatalf("waitForImportLogin error = %v, want ErrLoginRequired", err)
+	if !errors.Is(err, errImportVerifyPending) {
+		t.Fatalf("waitForImportLogin error = %v, want errImportVerifyPending", err)
 	}
 }
 

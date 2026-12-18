@@ -107,6 +107,28 @@ func TestXLoginInPaneSyncsCookiesAndCloses(t *testing.T) {
 	}
 }
 
+func TestXLoginInPaneImportPendingIsNonFatal(t *testing.T) {
+	fastXLoginPolling(t)
+	pane := &fakeLoginPane{results: []fakeCookieResult{{cookies: []browserpane.Cookie{{Name: "auth_token", Value: "a1", Domain: ".x.com"}}}}}
+	var out bytes.Buffer
+	open := func(ctx context.Context, url string) (loginPane, error) { return pane, nil }
+	syncCookies := func(ctx context.Context, cookies []browserpane.Cookie) (xcli.Status, error) {
+		return xcli.Status{Browser: true, ImportPending: true}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	handled, err := loginInPane(ctx, &out, open, syncCookies)
+	if !handled || err != nil {
+		t.Fatalf("loginInPane pending = %v, %v", handled, err)
+	}
+	if pane.closeCalls() != 1 {
+		t.Fatalf("pane Close calls = %d, want 1", pane.closeCalls())
+	}
+	if !strings.Contains(out.String(), "登录会话已导入，后台浏览器仍在加载，稍后会自动生效。") {
+		t.Fatalf("pending output = %q", out.String())
+	}
+}
+
 func TestXLoginInPaneFallsBackWhenOpenFails(t *testing.T) {
 	var out bytes.Buffer
 	open := func(ctx context.Context, url string) (loginPane, error) {

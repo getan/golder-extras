@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-const feishuVerifyTestURL = "https://example.feishu.cn/next/messenger/"
-
 type fakeImportedLoginBrowser struct {
 	mu          sync.Mutex
 	calls       int
@@ -53,41 +51,32 @@ func (f *fakeImportedLoginBrowser) snapshot() (int, []string) {
 
 func setupFeishuImportVerifyTest(t *testing.T) {
 	t.Helper()
-	t.Setenv("GOLDER_FEISHU_URL", feishuVerifyTestURL)
-	oldWindow, oldDelay, oldPeriod, oldTimeout, oldPoll :=
-		feishuImportVerifyWindow, feishuImportReenterDelay, feishuImportReenterPeriod,
-		feishuImportReenterTimeout, feishuImportPollInterval
+	oldWindow, oldPoll := feishuImportVerifyWindow, feishuImportPollInterval
 	feishuImportVerifyWindow = 200 * time.Millisecond
-	feishuImportReenterDelay = 5 * time.Millisecond
-	feishuImportReenterPeriod = 50 * time.Millisecond
-	feishuImportReenterTimeout = 50 * time.Millisecond
 	feishuImportPollInterval = time.Millisecond
 	t.Cleanup(func() {
-		feishuImportVerifyWindow, feishuImportReenterDelay, feishuImportReenterPeriod,
-			feishuImportReenterTimeout, feishuImportPollInterval =
-			oldWindow, oldDelay, oldPeriod, oldTimeout, oldPoll
+		feishuImportVerifyWindow, feishuImportPollInterval = oldWindow, oldPoll
 	})
 }
 
-func TestVerifyImportedFeishuLoginRetriesTransientLoginPage(t *testing.T) {
+func TestVerifyImportedFeishuLoginPollsUntilReadyWithoutRenavigation(t *testing.T) {
 	setupFeishuImportVerifyTest(t)
-	var navigated atomic.Bool
+	var calls atomic.Int32
 	browser := &fakeImportedLoginBrowser{
 		loggedIn: func(call int) (bool, error) {
-			return navigated.Load(), nil
+			return calls.Add(1) >= 3, nil
 		},
-		onNavigate: func() { navigated.Store(true) },
 	}
 	svc := NewService(State{Dir: t.TempDir()}, nil)
 	if err := svc.verifyImportedLogin(context.Background(), browser); err != nil {
 		t.Fatalf("verifyImportedLogin: %v", err)
 	}
-	calls, navs := browser.snapshot()
-	if calls < 2 {
-		t.Fatalf("LoggedIn calls = %d, want retries before success", calls)
+	callCount, navs := browser.snapshot()
+	if callCount < 3 {
+		t.Fatalf("LoggedIn calls = %d, want polling retries before success", callCount)
 	}
-	if len(navs) == 0 || navs[0] != feishuVerifyTestURL {
-		t.Fatalf("navigations = %v, want %q", navs, feishuVerifyTestURL)
+	if len(navs) != 0 {
+		t.Fatalf("verifyImportedLogin must not force re-navigate, got %v", navs)
 	}
 }
 
@@ -111,18 +100,17 @@ func TestVerifyImportedFeishuLoginRetriesTransientEvalError(t *testing.T) {
 func TestVerifyImportedFeishuLoginTimesOut(t *testing.T) {
 	setupFeishuImportVerifyTest(t)
 	feishuImportVerifyWindow = 30 * time.Millisecond
-	feishuImportReenterDelay = 5 * time.Millisecond
 	browser := &fakeImportedLoginBrowser{
 		loggedIn: func(call int) (bool, error) { return false, nil },
 	}
 	svc := NewService(State{Dir: t.TempDir()}, nil)
 	err := svc.verifyImportedLogin(context.Background(), browser)
-	if !errors.Is(err, ErrLoginRequired) {
-		t.Fatalf("verifyImportedLogin error = %v, want ErrLoginRequired", err)
+	if !errors.Is(err, errImportVerifyPending) {
+		t.Fatalf("verifyImportedLogin error = %v, want errImportVerifyPending", err)
 	}
 	_, navs := browser.snapshot()
-	if len(navs) == 0 {
-		t.Fatal("expected at least one re-navigation attempt before timeout")
+	if len(navs) != 0 {
+		t.Fatalf("verifyImportedLogin must not force re-navigate, got %v", navs)
 	}
 }
 

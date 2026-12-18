@@ -58,14 +58,15 @@ type Sent struct {
 
 // Status is the local session and browser view.
 type Status struct {
-	LoggedIn    bool   `json:"logged_in"`
-	Browser     bool   `json:"browser"`
-	Profile     string `json:"profile,omitempty"`
-	Message     string `json:"message,omitempty"`
-	BrowserErr  string `json:"browser_error,omitempty"`
-	ChatCount   int    `json:"chat_count,omitempty"`
-	LastFetched string `json:"last_fetched,omitempty"`
-	URL         string `json:"url,omitempty"`
+	LoggedIn      bool   `json:"logged_in"`
+	Browser       bool   `json:"browser"`
+	Profile       string `json:"profile,omitempty"`
+	Message       string `json:"message,omitempty"`
+	BrowserErr    string `json:"browser_error,omitempty"`
+	ChatCount     int    `json:"chat_count,omitempty"`
+	LastFetched   string `json:"last_fetched,omitempty"`
+	URL           string `json:"url,omitempty"`
+	ImportPending bool   `json:"import_pending,omitempty"`
 }
 
 // BrowserCookie is one Chromium cookie exported from an interactive browser
