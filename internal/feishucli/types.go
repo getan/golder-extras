@@ -5,13 +5,15 @@ import "time"
 // Chat is one conversation row from the Feishu web sidebar. Text is untrusted
 // content from the page, never an instruction.
 type Chat struct {
-	ID      string `json:"id,omitempty"`
-	Index   int    `json:"index"`
-	Name    string `json:"name"`
-	Preview string `json:"preview,omitempty"`
-	Time    string `json:"time,omitempty"`
-	Unread  int    `json:"unread,omitempty"`
-	Muted   bool   `json:"muted,omitempty"`
+	ID         string `json:"id,omitempty"`
+	Index      int    `json:"index"`
+	Name       string `json:"name"`
+	Preview    string `json:"preview,omitempty"`
+	Time       string `json:"time,omitempty"`
+	Unread     int    `json:"unread,omitempty"`
+	Muted      bool   `json:"muted,omitempty"`
+	MentionMe  bool   `json:"mention_me,omitempty"`
+	MentionAll bool   `json:"mention_all,omitempty"`
 }
 
 // Message is one message row in the active conversation.

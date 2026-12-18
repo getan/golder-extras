@@ -12,6 +12,8 @@ func TestFeedChatsJSReadsMainListPreviewMetadata(t *testing.T) {
 	for _, want := range []string{
 		"__fsChatList", "__fsFeedListProps", "getPreviewById",
 		"feedId", "unreadCount", "isRemind", "muted",
+		"digest.elements", "digest.chatterIds", "displayTime",
+		"lark_messenger_", "mention_me", "mention_all", "mention_ids",
 	} {
 		if !strings.Contains(feedChatsJS, want) {
 			t.Errorf("feedChatsJS missing %q", want)
@@ -43,6 +45,21 @@ func TestFeedChatsJSReadsMainListPreviewMetadata(t *testing.T) {
 	}
 	if !strings.Contains(feedLoaderResumeJS, "paused = false") {
 		t.Error("feedLoaderResumeJS must resume the page loader")
+	}
+}
+
+func TestParseChatsMentionFlagsAndDigestMetadata(t *testing.T) {
+	raw := `[{"id":"c1","name":"静音群","preview":"葛覃: @我 看一下","time":"10:02","unread":2,"muted":true,"mention_me":true,"mention_all":false}]`
+	chats, err := ParseChats(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 1 {
+		t.Fatalf("chats = %+v", chats)
+	}
+	c := chats[0]
+	if !c.Muted || !c.MentionMe || c.MentionAll || c.Preview != "葛覃: @我 看一下" || c.Time != "10:02" {
+		t.Fatalf("parsed chat = %+v", c)
 	}
 }
 

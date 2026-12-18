@@ -31,6 +31,7 @@ type TUI struct {
 	width, height   int
 	chats           []Chat
 	chatSeen        map[string]int
+	chatNotice      map[string]chatNoticeState
 	cursor          int
 	active          int
 	activeID        string

@@ -29,7 +29,7 @@ overrides the browser used by the pane.
 
 - `j` / `k` move through the visible conversation list
 - `enter` open the selected conversation and load its latest messages; scrolling up lazily loads older history (one page is prefetched for the active conversation)
-- unread message increases seen by the 3-second conversation refresh send an OSC 777 notification to tuios-mini (muted chats are skipped)
+- the 3-second conversation refresh sends an OSC 777 notification to tuios-mini when a non-muted chat has new unread messages or when the latest message @s you (including in muted chats); repeated snapshots are suppressed
 - `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
 - mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane and an overflowing conversation list show proportional scrollbars and percentages, and the message pane opens at the latest message
 - messages with links (including Feishu cloud documents) show the URL on its own line as a clickable OSC 8 hyperlink (wrapped segments stay clickable)

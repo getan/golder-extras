@@ -246,6 +246,43 @@ const feedChatsJS = `(() => {
   if (!list) return JSON.stringify({ok: false, reason: 'no-main-list'});
   const props = __fsFeedListProps(list);
   if (!props) return JSON.stringify({ok: false, reason: 'no-feed-props'});
+  const selfID = (() => {
+    const fromKey = key => {
+      const m = String(key || '').match(/lark_messenger_(\d+)/);
+      return m ? m[1] : '';
+    };
+    try {
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const id = fromKey(sessionStorage.key(i));
+        if (id) return id;
+      }
+    } catch (e) {}
+    try {
+      const raw = sessionStorage.getItem('accountUsersInfo') || localStorage.getItem('accountUsersInfo') || '';
+      const m = String(raw || '').match(/"user_id"\s*:\s*"?(\d+)|"userId"\s*:\s*"?(\d+)|"uid"\s*:\s*"?(\d+)/);
+      if (m) return m[1] || m[2] || m[3] || '';
+    } catch (e) {}
+    try {
+      const data = window.accountUsersInfo;
+      if (data) {
+        const raw = typeof data === 'string' ? data : JSON.stringify(data);
+        const m = String(raw || '').match(/"user_id"\s*:\s*"?(\d+)|"userId"\s*:\s*"?(\d+)|"uid"\s*:\s*"?(\d+)/);
+        if (m) return m[1] || m[2] || m[3] || '';
+      }
+    } catch (e) {}
+    return '';
+  })();
+  const elementText = value => {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'string' || typeof value === 'number') return String(value);
+    if (Array.isArray(value)) return value.map(elementText).join('');
+    if (typeof value === 'object') {
+      for (const key of ['text', 'content', 'value', 'name']) {
+        if (value[key] !== null && value[key] !== undefined) return elementText(value[key]);
+      }
+    }
+    return '';
+  };
   const out = [];
   for (const item of props.list) {
     const rawID = String((item && (item.id || item.feedId || item.bizId)) || '');
@@ -257,13 +294,24 @@ const feedChatsJS = `(() => {
     if (!name) continue;
     const unread = Number(preview.unreadCount || 0) || 0;
     const muted = preview.isRemind === false;
+    const digest = (preview.digest && typeof preview.digest === 'object') ? preview.digest : {};
+    const previewText = elementText(digest.elements).replace(/\s+/g, ' ').trim().slice(0, 300);
+    const rawChatter = Array.isArray(digest.chatterIds) ? digest.chatterIds : (digest.chatterIds ? [digest.chatterIds] : []);
+    const chatter = rawChatter.map(v => String(v));
+    const mentionMe = !!selfID && chatter.includes(selfID);
+    const mentionAll = chatter.some(v => v.toLowerCase() === 'all');
+    const rawTime = preview.displayTime !== undefined && preview.displayTime !== null ? preview.displayTime : (digest.displayTime !== undefined ? digest.displayTime : '');
+    const time = (typeof rawTime === 'string' || typeof rawTime === 'number') ? String(rawTime).trim() : '';
     out.push({
       id: String(preview.feedId || rawID),
       name: name,
-      preview: '',
+      preview: previewText,
       unread: unread,
       muted: muted,
-      time: ''
+      time: time,
+      mention_me: mentionMe,
+      mention_all: mentionAll,
+      mention_ids: chatter
     });
   }
   let loader = null;
@@ -866,12 +914,14 @@ func ParseChats(raw string) ([]Chat, error) {
 		return []Chat{}, nil
 	}
 	var items []struct {
-		ID      string `json:"id"`
-		Name    string `json:"name"`
-		Preview string `json:"preview"`
-		Time    string `json:"time"`
-		Unread  int    `json:"unread"`
-		Muted   bool   `json:"muted"`
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		Preview    string `json:"preview"`
+		Time       string `json:"time"`
+		Unread     int    `json:"unread"`
+		Muted      bool   `json:"muted"`
+		MentionMe  bool   `json:"mention_me"`
+		MentionAll bool   `json:"mention_all"`
 	}
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
 		return nil, fmt.Errorf("decode chats: %w", err)
@@ -886,13 +936,15 @@ func ParseChats(raw string) ([]Chat, error) {
 			break
 		}
 		out = append(out, Chat{
-			ID:      strings.TrimSpace(it.ID),
-			Index:   len(out),
-			Name:    name,
-			Preview: strings.TrimSpace(it.Preview),
-			Time:    strings.TrimSpace(it.Time),
-			Unread:  it.Unread,
-			Muted:   it.Muted,
+			ID:         strings.TrimSpace(it.ID),
+			Index:      len(out),
+			Name:       name,
+			Preview:    strings.TrimSpace(it.Preview),
+			Time:       strings.TrimSpace(it.Time),
+			Unread:     it.Unread,
+			Muted:      it.Muted,
+			MentionMe:  it.MentionMe,
+			MentionAll: it.MentionAll,
 		})
 	}
 	return out, nil
