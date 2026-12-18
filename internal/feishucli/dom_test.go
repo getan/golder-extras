@@ -97,7 +97,7 @@ func TestChatPointJSIndex(t *testing.T) {
 		t.Fatalf("chatPointJS(7) did not index __fsChatEls()[7]: %s", expr)
 	}
 	for _, want := range []string{
-		"feed-shortcut-item", "getBoundingClientRect", "scrollIntoView",
+		"feed-main-list", "a11y_feed_card_item", "getBoundingClientRect", "scrollIntoView",
 		"behavior: 'instant'", "elementFromPoint",
 	} {
 		if !strings.Contains(expr, want) {
@@ -141,9 +141,23 @@ func TestFeishuHelpersDeepTraversal(t *testing.T) {
 	if !strings.Contains(dumpJS, "shadow-root") || !strings.Contains(dumpJS, "iframe") {
 		t.Error("dumpJS must include shadow roots and iframes")
 	}
-	for _, want := range []string{"feed-shortcut-item", "a11y_feed_card_item", ".js-message-item"} {
+	for _, want := range []string{"feed-main-list", "a11y_feed_card_item", ".js-message-item", "__fsChatList", "__fsFeedListProps"} {
 		if !strings.Contains(feishuHelpersJS, want) {
 			t.Errorf("feishuHelpersJS missing real messenger selector %q", want)
+		}
+	}
+	start := strings.Index(feishuHelpersJS, "const __fsChatEls")
+	end := strings.Index(feishuHelpersJS, "const __fsMessageEls")
+	if start < 0 || end <= start {
+		t.Fatal("feishuHelpersJS missing __fsChatEls/__fsMessageEls definitions")
+	}
+	chatElsBody := feishuHelpersJS[start:end]
+	if strings.Contains(chatElsBody, `[class*="feed-shortcut-item"]`) {
+		t.Error("__fsChatEls must not select quick-switch items")
+	}
+	for _, want := range []string{"__fsChatList", "a11y_feed_card_item"} {
+		if !strings.Contains(chatElsBody, want) {
+			t.Errorf("__fsChatEls must prefer main list (%q missing)", want)
 		}
 	}
 	for _, want := range []string{"message-info-name", "message-timestamp", "message-content"} {

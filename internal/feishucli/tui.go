@@ -830,6 +830,15 @@ func (m *TUI) View() string {
 	bodyRows := make([]string, 0, bodyH)
 	visible := m.visibleChats()
 	msgCells, msgInfo := m.messagePane(rightW, contentH)
+	chatRows := maxInt(contentH-1, 0)
+	listStart := m.chatListStart(chatRows)
+	listScroll := newChatListScrollInfo(len(visible), chatRows, listStart)
+	leftContentW := leftW
+	leftBarW := 0
+	if listScroll.overflow() && leftW >= 12 {
+		leftBarW = 1
+		leftContentW = leftW - 1
+	}
 
 	leftHeader := "会话"
 	if len(m.chats) > 0 {
@@ -838,6 +847,9 @@ func (m *TUI) View() string {
 		} else {
 			leftHeader = fmt.Sprintf("会话 · %d", len(m.chats))
 		}
+	}
+	if listScroll.overflow() {
+		leftHeader += fmt.Sprintf(" · %d%%", listScroll.percent())
 	}
 	leftHeaderCell := padDisplay(stylePaneTitle.Render(clipDisplay(leftHeader, leftW)), leftW)
 	rightHeader := "消息"
@@ -860,8 +872,6 @@ func (m *TUI) View() string {
 	rightHeaderCell := padDisplay(stylePaneTitle.Render(clipDisplay(rightHeader, rightW)), rightW)
 	bodyRows = append(bodyRows, leftHeaderCell+styleDim.Render("│")+rightHeaderCell)
 
-	chatRows := maxInt(contentH-1, 0)
-	listStart := m.chatListStart(chatRows)
 	for r := 0; r < contentH; r++ {
 		var leftCell string
 		if r == 0 {
@@ -869,6 +879,7 @@ func (m *TUI) View() string {
 		} else {
 			row := r - 1
 			i := listStart + row
+			var content string
 			switch {
 			case len(visible) == 0:
 				if row == 0 {
@@ -879,14 +890,19 @@ func (m *TUI) View() string {
 					case m.loading:
 						text = "  正在加载会话…"
 					}
-					leftCell = padDisplay(styleDim.Render(clipDisplay(text, leftW)), leftW)
+					content = padDisplay(styleDim.Render(clipDisplay(text, leftContentW)), leftContentW)
 				} else {
-					leftCell = strings.Repeat(" ", leftW)
+					content = strings.Repeat(" ", leftContentW)
 				}
 			case i >= len(visible):
-				leftCell = strings.Repeat(" ", leftW)
+				content = strings.Repeat(" ", leftContentW)
 			default:
-				leftCell = m.chatCell(visible[i], i, leftW)
+				content = m.chatCell(visible[i], i, leftContentW)
+			}
+			if leftBarW > 0 {
+				leftCell = content + listScroll.barCell(row)
+			} else {
+				leftCell = content
 			}
 		}
 
@@ -1112,6 +1128,71 @@ func (i messageScrollInfo) percent() int {
 		return 100
 	}
 	return pct
+}
+
+type chatListScrollInfo struct {
+	n        int
+	rows     int
+	start    int
+	maxStart int
+	thumbTop int
+	thumbH   int
+}
+
+func newChatListScrollInfo(n, rows, start int) chatListScrollInfo {
+	if rows < 0 {
+		rows = 0
+	}
+	maxStart := maxInt(n-rows, 0)
+	if start < 0 {
+		start = 0
+	}
+	if start > maxStart {
+		start = maxStart
+	}
+	info := chatListScrollInfo{n: n, rows: rows, start: start, maxStart: maxStart}
+	if rows > 0 && n > rows {
+		info.thumbH = (rows * rows) / n
+		if info.thumbH < 1 {
+			info.thumbH = 1
+		}
+		if info.thumbH > rows {
+			info.thumbH = rows
+		}
+		span := rows - info.thumbH
+		if span > 0 && maxStart > 0 {
+			info.thumbTop = (start*span + maxStart/2) / maxStart
+		}
+	}
+	return info
+}
+
+func (i chatListScrollInfo) overflow() bool {
+	return i.rows > 0 && i.n > i.rows
+}
+
+func (i chatListScrollInfo) percent() int {
+	if i.maxStart <= 0 {
+		return 100
+	}
+	pct := (i.start * 100) / i.maxStart
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+func (i chatListScrollInfo) barCell(row int) string {
+	if !i.overflow() || row < 0 || row >= i.rows {
+		return " "
+	}
+	if row >= i.thumbTop && row < i.thumbTop+i.thumbH {
+		return styleOpened.Render("█")
+	}
+	return styleDim.Render("│")
 }
 
 // messageContentWidth reserves the last column of the right pane for a

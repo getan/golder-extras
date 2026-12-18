@@ -102,19 +102,66 @@ const __fsChatName = el => {
 const __fsChatID = el => {
   if (!el) return '';
   const clean = k => String(k || '').replace(/^\.?\$/, '');
+  const idOf = v => {
+    if (v === null || v === undefined) return '';
+    const t = typeof v;
+    if (t !== 'string' && t !== 'number') return '';
+    const s = String(v);
+    return s && s !== 'null' && s !== 'undefined' ? s : '';
+  };
   for (const k of Object.keys(el)) {
     if (!k.startsWith('__react')) continue;
-    const v = el[k];
-    if (!v) continue;
-    if (typeof v.key === 'string' && v.key) return clean(v.key);
-    if (v.children && typeof v.children.key === 'string' && v.children.key) return clean(v.children.key);
-    if (v.child && typeof v.child.key === 'string' && v.child.key) return clean(v.child.key);
+    const root = el[k];
+    if (!root) continue;
+    if (typeof root.key === 'string' && root.key) return clean(root.key);
+    if (root.children && typeof root.children.key === 'string' && root.children.key) return clean(root.children.key);
+    if (root.child && typeof root.child.key === 'string' && root.child.key) return clean(root.child.key);
+    let v = root, depth = 0;
+    while (v && depth < 14) {
+      const p = v.memoizedProps || v.pendingProps;
+      if (p) {
+        let id = idOf(p.feedId);
+        if (!id && p.value && typeof p.value === 'object') id = idOf(p.value.feedId);
+        if (!id) id = idOf(p['data-feed-id']);
+        if (!id && depth >= 6) id = idOf(p.id);
+        if (id) return clean(id);
+      }
+      v = v.return;
+      depth++;
+    }
   }
   return '';
 };
+const __fsChatList = () => __fsFirst([
+  '.feed-main-list',
+  '[class*="a11y_feed_main_list"]',
+  '[class*="feed-main-list"]',
+  '.lark_feedMainList'
+]);
+const __fsIsQuickSwitch = el => !!(el && el.closest && el.closest('[class*="feed-quickswitch"], [class*="feed-shortcut-list"], [class*="feed-shortcut-item"]'));
+const __fsFeedListProps = el => {
+  if (!el) return null;
+  for (const k of Object.keys(el)) {
+    if (!k.startsWith('__react')) continue;
+    let v = el[k], depth = 0;
+    while (v && depth < 16) {
+      const p = v.memoizedProps;
+      if (p && Array.isArray(p.list) && typeof p.getPreviewById === 'function') return p;
+      v = v.return;
+      depth++;
+    }
+  }
+  return null;
+};
 const __fsChatEls = () => {
+  const main = __fsChatList();
+  if (main) {
+    const cards = [...main.querySelectorAll('[class*="a11y_feed_card_item"]')].filter(__fsVisible);
+    if (cards.length) return cards;
+    const fallback = [...main.querySelectorAll('[role="listitem"], [role="option"], [class*="feed_card_item"], [class*="feedCardItem"]')].filter(__fsVisible);
+    if (fallback.length) return fallback;
+  }
   const els = __fsAll([
-    '[class*="feed-shortcut-item"]',
     '[data-testid*="chat-item"]', '[data-testid*="conversation-item"]', '[data-testid*="session-item"]',
     '[data-testid*="chatItem"]', '[data-testid*="conversationItem"]', '[data-testid*="sessionItem"]',
     '[data-testid*="chatListItem"]', '[data-testid*="conversationListItem"]',
@@ -124,17 +171,16 @@ const __fsChatEls = () => {
     '[class*="chat_item"]', '[class*="conversation_item"]', '[class*="session_item"]',
     '[class*="chat_list_item"]', '[class*="conversation_list_item"]',
     '[class*="chatListItem"]', '[class*="conversationListItem"]'
-  ]);
+  ]).filter(el => !__fsIsQuickSwitch(el));
   if (els.length) return els;
   const list = __fsFirst([
-    '[class*="feed-shortcut-list"]',
     '[class*="chatList"]', '[class*="chat-list"]', '[class*="chat_list"]',
     '[class*="conversationList"]', '[class*="conversation-list"]', '[class*="conversation_list"]',
     '[class*="leftPanel"]', '[class*="left-panel"]', '[class*="left_panel"]',
     'aside', '[role="list"]', '[role="listbox"]'
   ]);
   if (!list) return [];
-  const items = __fsQuery(list, '[class*="feed-shortcut-item"], [role="listitem"], [role="option"], li, [class*="item"]').filter(__fsVisible);
+  const items = __fsQuery(list, '[role="listitem"], [role="option"], li, [class*="item"]').filter(el => __fsVisible(el) && !__fsIsQuickSwitch(el));
   return items.filter(el => __fsText(el).length > 0);
 };
 const __fsMessageEls = () => {
@@ -192,6 +238,150 @@ const chatsJS = `(() => {
     return {id, name, preview, unread, muted, time: ''};
   }).filter(c => c.name);
   return JSON.stringify(items);
+})()`
+
+const feedChatsJS = `(() => {
+  ` + feishuHelpersJS + `
+  const list = __fsChatList();
+  if (!list) return JSON.stringify({ok: false, reason: 'no-main-list'});
+  const props = __fsFeedListProps(list);
+  if (!props) return JSON.stringify({ok: false, reason: 'no-feed-props'});
+  const out = [];
+  for (const item of props.list) {
+    const rawID = String((item && (item.id || item.feedId || item.bizId)) || '');
+    if (!rawID) continue;
+    let preview = null;
+    try { preview = props.getPreviewById(rawID); } catch (e) {}
+    if (!preview || typeof preview !== 'object') continue;
+    const name = String(preview.name || '').trim();
+    if (!name) continue;
+    const unread = Number(preview.unreadCount || 0) || 0;
+    const muted = preview.isRemind === false;
+    out.push({
+      id: String(preview.feedId || rawID),
+      name: name,
+      preview: '',
+      unread: unread,
+      muted: muted,
+      time: ''
+    });
+  }
+  let loader = null;
+  if (window.__fsFeedLoader) {
+    const L = window.__fsFeedLoader;
+    loader = {active: !!L.active, paused: !!L.paused, done: !!L.done, len: out.length};
+  }
+  return JSON.stringify({ok: true, chats: out, loader: loader});
+})()`
+
+const feedLoaderJS = `(() => {
+  ` + feishuHelpersJS + `
+  const list = __fsChatList();
+  if (!list) return JSON.stringify({ok: false, reason: 'no-main-list'});
+  const props = __fsFeedListProps(list);
+  if (!props) return JSON.stringify({ok: false, reason: 'no-feed-props'});
+  let L = window.__fsFeedLoader;
+  let started = false;
+  if (!L || !L.gen) {
+    L = {
+      gen: String(Date.now()) + '-' + Math.random().toString(36).slice(2),
+      active: true,
+      paused: false,
+      pausedAt: 0,
+      done: false
+    };
+    window.__fsFeedLoader = L;
+    started = true;
+  } else if (!L.done) {
+    L.active = true;
+  }
+  return JSON.stringify({
+    ok: true,
+    started: started,
+    gen: L.gen,
+    len: props.list.length,
+    loader: {active: !!L.active, paused: !!L.paused, done: !!L.done}
+  });
+})()`
+
+const feedLoaderStepJS = `(() => {
+  ` + feishuHelpersJS + `
+  const el = __fsChatList();
+  if (!el) return JSON.stringify({ok: false, reason: 'no-main-list'});
+  const props = __fsFeedListProps(el);
+  if (!props) return JSON.stringify({ok: false, reason: 'no-feed-props'});
+  const L = window.__fsFeedLoader;
+  if (!L) return JSON.stringify({ok: false, reason: 'no-loader-state'});
+  const len = props.list.length;
+  if (L.done) return JSON.stringify({ok: true, done: true, paused: !!L.paused, len: len});
+  if (L.paused) {
+    if (L.pausedAt && Date.now() - L.pausedAt > 15000) {
+      L.paused = false;
+    } else {
+      return JSON.stringify({ok: true, done: false, paused: true, len: len});
+    }
+  }
+  const max = Math.max(el.scrollHeight - el.clientHeight, 0);
+  try {
+    el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true}));
+    el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, cancelable: true}));
+  } catch (e) {}
+  let action = 'bottom';
+  if (el.scrollTop < max - 2) {
+    el.scrollTop = max;
+  } else {
+    el.scrollTop = Math.max(max - 140, 0);
+    action = 'nudge';
+  }
+  el.dispatchEvent(new Event('scroll', {bubbles: true}));
+  try {
+    el.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: 240}));
+  } catch (e) {}
+  return JSON.stringify({ok: true, done: false, paused: false, len: len, action: action});
+})()`
+
+const feedLoaderMarkDoneJS = `(() => {
+  const L = window.__fsFeedLoader;
+  if (L) {
+    L.active = false;
+    L.done = true;
+    L.paused = false;
+  }
+  return 'done';
+})()`
+
+const feedLoaderPauseJS = `(() => {
+  const L = window.__fsFeedLoader;
+  if (!L) return 'no-loader';
+  L.paused = true;
+  L.pausedAt = Date.now();
+  return 'paused';
+})()`
+
+const feedLoaderResumeJS = `(() => {
+  const L = window.__fsFeedLoader;
+  if (!L || L.done) return 'idle';
+  L.paused = false;
+  L.pausedAt = 0;
+  L.active = true;
+  return 'resumed';
+})()`
+
+const chatListMetricsJS = `(() => {
+  ` + feishuHelpersJS + `
+  const el = __fsChatList();
+  if (!el) return JSON.stringify({exists: false});
+  const max = Math.max(el.scrollHeight - el.clientHeight, 0);
+  return JSON.stringify({exists: true, top: el.scrollTop, max: max, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight});
+})()`
+
+const chatListScrollTopJS = `(() => {
+  ` + feishuHelpersJS + `
+  const el = __fsChatList();
+  if (!el) return 'no-list';
+  el.scrollTop = 0;
+  el.dispatchEvent(new Event('scroll', {bubbles: true}));
+  return 'ok';
 })()`
 
 const messagesJS = `(() => {
@@ -339,6 +529,70 @@ func chatPointJSForTarget(target chatTarget) string {
   if (!hit || (hit !== el && !el.contains(hit))) return 'null';
   return JSON.stringify({x, y, id: __fsChatID(el), name: __fsChatName(el)});
 })()`, feishuHelpersJS, chatTargetMatchJS(target))
+}
+
+func chatListJumpToTargetJS(target chatTarget) string {
+	idJSON, _ := json.Marshal(strings.TrimSpace(target.ID))
+	nameJSON, _ := json.Marshal(strings.TrimSpace(target.Name))
+	return fmt.Sprintf(`(() => {
+  %s
+  const wantID = %s, wantName = %s;
+  const list = __fsChatList();
+  if (!list) return JSON.stringify({exists: false, foundIndex: false});
+  const props = __fsFeedListProps(list);
+  let idx = -1, total = 0;
+  if (props) {
+    total = props.list.length;
+    for (let i = 0; i < props.list.length; i++) {
+      const item = props.list[i];
+      const rawID = String((item && (item.id || item.feedId || item.bizId)) || '');
+      if (!rawID) continue;
+      let preview = null;
+      try { preview = props.getPreviewById(rawID); } catch (e) {}
+      const previewID = String((preview && preview.feedId) || rawID);
+      if (wantID && (rawID === wantID || previewID === wantID)) { idx = i; break; }
+      if (wantName && preview && String(preview.name || '').trim() === wantName) { idx = i; break; }
+    }
+  }
+  if (idx < 0) return JSON.stringify({exists: true, foundIndex: false, total: total});
+  const max = Math.max(list.scrollHeight - list.clientHeight, 0);
+  const frac = total > 1 ? idx / (total - 1) : 0;
+  list.scrollTop = Math.round(max * frac);
+  list.dispatchEvent(new Event('scroll', {bubbles: true}));
+  try { list.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: 0})); } catch (e) {}
+  return JSON.stringify({exists: true, foundIndex: true, idx: idx, total: total, top: list.scrollTop, max: max});
+})()`, feishuHelpersJS, string(idJSON), string(nameJSON))
+}
+
+func chatListSetTopJS(top int) string {
+	return fmt.Sprintf(`(() => {
+  %s
+  const el = __fsChatList();
+  if (!el) return JSON.stringify({exists: false});
+  const max = Math.max(el.scrollHeight - el.clientHeight, 0);
+  el.scrollTop = Math.min(Math.max(%d, 0), max);
+  el.dispatchEvent(new Event('scroll', {bubbles: true}));
+  try { el.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: 0})); } catch (e) {}
+  return JSON.stringify({exists: true, top: el.scrollTop, max: max, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight});
+})()`, feishuHelpersJS, top)
+}
+
+func chatListScrollStepJS(frac float64) string {
+	if frac <= 0 || frac > 1 {
+		frac = 0.7
+	}
+	return fmt.Sprintf(`(() => {
+  %s
+  const el = __fsChatList();
+  if (!el) return JSON.stringify({exists: false});
+  const max = Math.max(el.scrollHeight - el.clientHeight, 0);
+  let step = Math.floor(el.clientHeight * %g);
+  if (step < 120) step = 120;
+  el.scrollTop = Math.min(el.scrollTop + step, max);
+  el.dispatchEvent(new Event('scroll', {bubbles: true}));
+  try { el.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: step})); } catch (e) {}
+  return JSON.stringify({exists: true, top: el.scrollTop, max: max, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight});
+})()`, feishuHelpersJS, frac)
 }
 
 func chatClickJSForTarget(target chatTarget) string {
@@ -597,10 +851,379 @@ func chatFingerprint(chats []Chat) string {
 	return b.String()
 }
 
-// FetchChats reads the visible conversation list from the messenger page and
-// waits for two consecutive snapshots to agree, so ordering changes during a
-// sidebar update cannot silently redirect a later target resolution.
+const (
+	chatCacheFilename   = "chats-cache.json"
+	chatListWarmTarget  = 42
+	chatListWarmWait    = 3 * time.Second
+	chatListWarmPoll    = 140 * time.Millisecond
+	chatListCacheMaxAge = 30 * time.Second
+	feedLoaderStepDelay = 240 * time.Millisecond
+	feedLoaderIdleDone  = 5 * time.Second
+	feedLoaderMaxLife   = 4 * time.Minute
+)
+
+type feedLoaderState struct {
+	Active bool `json:"active"`
+	Paused bool `json:"paused"`
+	Done   bool `json:"done"`
+	Len    int  `json:"len"`
+}
+
+type feedChatsPayload struct {
+	OK     bool             `json:"ok"`
+	Reason string           `json:"reason"`
+	Chats  []Chat           `json:"chats"`
+	Loader *feedLoaderState `json:"loader"`
+}
+
+type feedLoaderEnvelope struct {
+	OK      bool             `json:"ok"`
+	Reason  string           `json:"reason"`
+	Started bool             `json:"started"`
+	Gen     string           `json:"gen"`
+	Len     int              `json:"len"`
+	Loader  *feedLoaderState `json:"loader"`
+}
+
+type chatListMetrics struct {
+	Exists       bool `json:"exists"`
+	Top          int  `json:"top"`
+	Max          int  `json:"max"`
+	ScrollHeight int  `json:"scrollHeight"`
+	ClientHeight int  `json:"clientHeight"`
+}
+
+func decodeStringJSON(raw json.RawMessage, out any) error {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(s), out)
+}
+
+func (b *Browser) evalJSONString(ctx context.Context, expr string, out any) error {
+	raw, err := b.eval(ctx, expr)
+	if err != nil {
+		return err
+	}
+	return decodeStringJSON(raw, out)
+}
+
+func (b *Browser) readFeedChats(ctx context.Context) (feedChatsPayload, error) {
+	var payload feedChatsPayload
+	if err := b.evalJSONString(ctx, feedChatsJS, &payload); err != nil {
+		return feedChatsPayload{}, fmt.Errorf("read feed chats: %w", err)
+	}
+	return payload, nil
+}
+
+func (b *Browser) chatListMetrics(ctx context.Context) (chatListMetrics, error) {
+	var metrics chatListMetrics
+	if err := b.evalJSONString(ctx, chatListMetricsJS, &metrics); err != nil {
+		return chatListMetrics{}, err
+	}
+	return metrics, nil
+}
+
+func chatCacheFilePath(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	return filepath.Join(dir, chatCacheFilename)
+}
+
+func loadChatCache(dir string) []Chat {
+	path := chatCacheFilePath(dir)
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var payload struct {
+		Chats []Chat `json:"chats"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil
+	}
+	return dedupeChats(payload.Chats)
+}
+
+func saveChatCache(dir string, chats []Chat) error {
+	path := chatCacheFilePath(dir)
+	if path == "" || len(chats) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(struct {
+		Chats []Chat `json:"chats"`
+	}{Chats: chats})
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func chatKey(c Chat) string {
+	if id := strings.TrimSpace(c.ID); id != "" {
+		return "id:" + id
+	}
+	return "name:" + strings.TrimSpace(c.Name)
+}
+
+func indexChats(chats []Chat) []Chat {
+	out := make([]Chat, 0, len(chats))
+	for _, c := range chats {
+		if strings.TrimSpace(c.Name) == "" {
+			continue
+		}
+		c.Index = len(out)
+		out = append(out, c)
+	}
+	return out
+}
+
+func dedupeChats(chats []Chat) []Chat {
+	seen := make(map[string]bool, len(chats))
+	out := make([]Chat, 0, len(chats))
+	for _, c := range chats {
+		k := chatKey(c)
+		if k == "name:" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, c)
+	}
+	return indexChats(out)
+}
+
+func mergeChatsPreserveOrder(live, cached []Chat) []Chat {
+	liveByKey := make(map[string]Chat, len(live))
+	for _, c := range live {
+		if k := chatKey(c); k != "name:" {
+			liveByKey[k] = c
+		}
+	}
+	seen := make(map[string]bool, len(cached)+len(live))
+	out := make([]Chat, 0, len(cached)+len(live))
+	for _, c := range cached {
+		k := chatKey(c)
+		if k == "name:" || seen[k] {
+			continue
+		}
+		if lc, ok := liveByKey[k]; ok {
+			c = lc
+		}
+		seen[k] = true
+		out = append(out, c)
+	}
+	var extra []Chat
+	for _, c := range live {
+		k := chatKey(c)
+		if k == "name:" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		extra = append(extra, c)
+	}
+	if len(extra) > 0 {
+		out = append(extra, out...)
+	}
+	return indexChats(out)
+}
+
+func (b *Browser) startFeedLoader(gen string) {
+	if gen == "" {
+		return
+	}
+	b.feedMu.Lock()
+	if b.feedGen == gen && b.feedCancel != nil {
+		b.feedMu.Unlock()
+		return
+	}
+	if b.feedCancel != nil {
+		b.feedCancel()
+		b.feedCancel = nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), feedLoaderMaxLife)
+	b.feedGen = gen
+	b.feedCancel = cancel
+	b.feedMu.Unlock()
+	go b.runFeedLoader(ctx, gen)
+}
+
+func (b *Browser) runFeedLoader(ctx context.Context, gen string) {
+	defer func() {
+		b.feedMu.Lock()
+		if b.feedGen == gen {
+			b.feedCancel = nil
+		}
+		b.feedMu.Unlock()
+	}()
+	lastLen := -1
+	lastChange := time.Now()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		raw, err := b.eval(ctx, feedLoaderStepJS)
+		if err != nil {
+			return
+		}
+		var step struct {
+			OK     bool `json:"ok"`
+			Done   bool `json:"done"`
+			Paused bool `json:"paused"`
+			Len    int  `json:"len"`
+		}
+		if decodeStringJSON(raw, &step) != nil || !step.OK {
+			return
+		}
+		now := time.Now()
+		if step.Paused {
+			lastChange = now
+		} else if step.Len != lastLen {
+			lastLen = step.Len
+			lastChange = now
+		}
+		if step.Done {
+			return
+		}
+		if !step.Paused && step.Len > 0 && now.Sub(lastChange) >= feedLoaderIdleDone {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = b.eval(stopCtx, feedLoaderMarkDoneJS)
+			cancel()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(feedLoaderStepDelay):
+		}
+	}
+}
+
+// FetchChats reads the main conversation list from the messenger page. The
+// feeds list virtualizes and paginates, so a page-side loader scrolls to load
+// older chats in the background while this reads the loaded React preview
+// metadata immediately. A disk cache keeps the list stable across restarts.
 func (b *Browser) FetchChats(ctx context.Context) ([]Chat, error) {
+	if err := b.ensurePage(ctx); err != nil {
+		return nil, err
+	}
+	b.chatCacheMu.Lock()
+	if !b.chatCacheLoaded {
+		b.chatCache = loadChatCache(b.state.Dir)
+		b.chatCacheLoaded = true
+	}
+	cached := append([]Chat(nil), b.chatCache...)
+	needWarm := !b.chatWarm && len(cached) == 0
+	b.chatCacheMu.Unlock()
+
+	usingFeed := false
+	var loader feedLoaderState
+	var live []Chat
+	var env feedLoaderEnvelope
+	if err := b.evalJSONString(ctx, feedLoaderJS, &env); err != nil {
+		return nil, err
+	}
+	if env.OK {
+		if env.Loader != nil {
+			loader = *env.Loader
+		}
+		if !loader.Done {
+			b.startFeedLoader(env.Gen)
+		}
+		payload, err := b.readFeedChats(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if payload.Loader != nil {
+			loader = *payload.Loader
+		}
+		if payload.OK {
+			usingFeed = true
+			live = payload.Chats
+		}
+	}
+	if !usingFeed {
+		domChats, err := b.fetchChatsDOM(ctx)
+		if err != nil {
+			return nil, err
+		}
+		live = domChats
+		loader.Done = true
+	}
+
+	if needWarm && len(cached) == 0 && usingFeed && !loader.Done && len(live) < chatListWarmTarget {
+		deadline := time.Now().Add(chatListWarmWait)
+		for len(live) < chatListWarmTarget && time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(chatListWarmPoll):
+			}
+			payload, err := b.readFeedChats(ctx)
+			if err != nil {
+				break
+			}
+			if payload.Loader != nil {
+				loader = *payload.Loader
+			}
+			if payload.OK {
+				live = payload.Chats
+			}
+			if loader.Done {
+				break
+			}
+		}
+	}
+	b.chatCacheMu.Lock()
+	b.chatWarm = true
+	b.chatCacheMu.Unlock()
+
+	live = dedupeChats(live)
+	full := usingFeed && loader.Done
+	if !usingFeed && len(cached) == 0 {
+		full = true
+	}
+	var result []Chat
+	if full {
+		result = live
+	} else if len(cached) > 0 {
+		result = mergeChatsPreserveOrder(live, cached)
+	} else {
+		result = live
+	}
+	b.chatCacheMu.Lock()
+	if full && len(live) > 0 {
+		b.chatCache = append([]Chat(nil), result...)
+		now := time.Now()
+		if b.chatCacheSavedAt.IsZero() || now.Sub(b.chatCacheSavedAt) > chatListCacheMaxAge {
+			if err := saveChatCache(b.state.Dir, result); err == nil {
+				b.chatCacheSavedAt = now
+			} else if b.logf != nil {
+				b.logf("feishu: save chat cache: %v", err)
+			}
+		}
+	} else if len(cached) > 0 {
+		b.chatCache = append([]Chat(nil), result...)
+	}
+	b.chatCacheMu.Unlock()
+	return result, nil
+}
+
+// fetchChatsDOM is the DOM-only fallback for page variants without the feeds
+// React list. It waits for two consecutive snapshots to agree, so ordering
+// changes during a sidebar update cannot silently redirect a later target.
+func (b *Browser) fetchChatsDOM(ctx context.Context) ([]Chat, error) {
 	deadline := time.Now().Add(domWaitTimeout)
 	var prev string
 	hasPrev := false
@@ -704,6 +1327,136 @@ func (b *Browser) SendMessage(ctx context.Context, chat Chat, text string) error
 	return nil
 }
 
+type chatPoint struct {
+	X    int    `json:"x"`
+	Y    int    `json:"y"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (b *Browser) chatPointForTarget(ctx context.Context, target chatTarget) (chatPoint, bool, error) {
+	raw, err := b.eval(ctx, chatPointJSForTarget(target))
+	if err != nil {
+		return chatPoint{}, false, err
+	}
+	var point string
+	if err := json.Unmarshal(raw, &point); err != nil {
+		return chatPoint{}, false, fmt.Errorf("locate chat %s: %w", target.label(), err)
+	}
+	if point == "" || point == "null" {
+		return chatPoint{}, false, nil
+	}
+	var pt chatPoint
+	if err := json.Unmarshal([]byte(point), &pt); err != nil {
+		return chatPoint{}, false, fmt.Errorf("decode chat %s position: %w", target.label(), err)
+	}
+	return pt, true, nil
+}
+
+func waitScrollDelay(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+func (b *Browser) locateChatPoint(ctx context.Context, target chatTarget, deadline time.Time) (chatPoint, error) {
+	if pt, ok, err := b.chatPointForTarget(ctx, target); err != nil {
+		return chatPoint{}, err
+	} else if ok {
+		return pt, nil
+	}
+	raw, err := b.eval(ctx, chatListJumpToTargetJS(target))
+	if err == nil {
+		var jump struct {
+			Exists     bool `json:"exists"`
+			FoundIndex bool `json:"foundIndex"`
+			Max        int  `json:"max"`
+		}
+		if decodeStringJSON(raw, &jump) == nil && jump.Exists && jump.FoundIndex {
+			if err := waitScrollDelay(ctx, 100*time.Millisecond); err != nil {
+				return chatPoint{}, err
+			}
+			if pt, ok, err := b.chatPointForTarget(ctx, target); err != nil {
+				return chatPoint{}, err
+			} else if ok {
+				return pt, nil
+			}
+			if metrics, err := b.chatListMetrics(ctx); err == nil && metrics.Exists {
+				step := (metrics.ClientHeight * 3) / 4
+				if step < 120 {
+					step = 120
+				}
+				start := metrics.Top
+				for i := 1; i <= 12; i++ {
+					for _, offset := range []int{i * step, -i * step} {
+						top := start + offset
+						if top < 0 {
+							top = 0
+						}
+						if top > metrics.Max {
+							top = metrics.Max
+						}
+						if err := b.evalJSONString(ctx, chatListSetTopJS(top), &struct{}{}); err != nil {
+							break
+						}
+						if err := waitScrollDelay(ctx, 80*time.Millisecond); err != nil {
+							return chatPoint{}, err
+						}
+						if pt, ok, err := b.chatPointForTarget(ctx, target); err != nil {
+							return chatPoint{}, err
+						} else if ok {
+							return pt, nil
+						}
+					}
+				}
+			}
+		}
+	}
+	if _, err := b.eval(ctx, chatListScrollTopJS); err != nil {
+		return chatPoint{}, err
+	}
+	if err := waitScrollDelay(ctx, 80*time.Millisecond); err != nil {
+		return chatPoint{}, err
+	}
+	rounds := 0
+	for time.Now().Before(deadline) {
+		if pt, ok, err := b.chatPointForTarget(ctx, target); err != nil {
+			return chatPoint{}, err
+		} else if ok {
+			return pt, nil
+		}
+		raw, err := b.eval(ctx, chatListScrollStepJS(0.7))
+		if err != nil {
+			break
+		}
+		var metrics chatListMetrics
+		if decodeStringJSON(raw, &metrics) != nil || !metrics.Exists {
+			break
+		}
+		if metrics.Top >= metrics.Max-1 {
+			rounds++
+			if err := waitScrollDelay(ctx, 160*time.Millisecond); err != nil {
+				return chatPoint{}, err
+			}
+			next, nextErr := b.chatListMetrics(ctx)
+			if nextErr == nil && next.Exists && next.Max > metrics.Max {
+				rounds = 0
+				continue
+			}
+			if rounds >= 3 {
+				break
+			}
+		}
+		if err := waitScrollDelay(ctx, 80*time.Millisecond); err != nil {
+			return chatPoint{}, err
+		}
+	}
+	return chatPoint{}, fmt.Errorf("chat %s is not in the visible conversation list", target.label())
+}
+
 // clickChat selects the target conversation with CDP press/release events and
 // verifies the page's chat title before returning. mouseMoved is intentionally
 // omitted: headless Chrome delays its reply by about 5 seconds.
@@ -715,36 +1468,16 @@ func (b *Browser) clickChat(ctx context.Context, chat Chat) error {
 	if target.empty() {
 		return fmt.Errorf("chat target is required")
 	}
-	var pt struct {
-		X    int    `json:"x"`
-		Y    int    `json:"y"`
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
+	_, _ = b.eval(ctx, feedLoaderPauseJS)
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = b.eval(rctx, feedLoaderResumeJS)
+	}()
 	deadline := time.Now().Add(domWaitTimeout)
-	for {
-		raw, err := b.eval(ctx, chatPointJSForTarget(target))
-		if err != nil {
-			return err
-		}
-		var point string
-		if err := json.Unmarshal(raw, &point); err != nil {
-			return fmt.Errorf("locate chat %s: %w", target.label(), err)
-		}
-		if point != "" && point != "null" {
-			if err := json.Unmarshal([]byte(point), &pt); err != nil {
-				return fmt.Errorf("decode chat %s position: %w", target.label(), err)
-			}
-			break
-		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("chat %s is not in the visible conversation list", target.label())
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
+	pt, err := b.locateChatPoint(ctx, target, deadline)
+	if err != nil {
+		return err
 	}
 	if target.Name != "" && pt.Name != "" && pt.Name != target.Name {
 		return fmt.Errorf("chat target changed before click: page has %q, want %q", pt.Name, target.Name)

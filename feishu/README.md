@@ -26,9 +26,9 @@ The tenant messenger URL is never hard-coded: pass it once with `-url` (saved
 - `j` / `k` move through the visible conversation list
 - `enter` open the selected conversation and load its visible messages
 - `i` focus the always-visible message input box at the bottom (Enter sends, Esc cancels)
-- mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane shows a proportional scrollbar and percentage and opens at the latest message
+- mouse: left-click a conversation to open it, click the input box to focus it, and use the wheel to scroll conversations or messages (hold Shift to select terminal text); the message pane and an overflowing conversation list show proportional scrollbars and percentages, and the message pane opens at the latest message
 - `/` or `Ctrl+F` focus the conversation search box at the top of the left list (type to filter loaded conversations, Enter opens, Esc clears)
-- the conversation list refreshes every few seconds; normal unread conversations show a red `[N]` badge and bold name, muted conversations show a dim gray `[N]` badge without bold naming, and selection/active chat follow stable ids instead of list position
+- the conversation list reads the main scrollable feeds sidebar (not the top quick-switch strip) and pages in older chats in the background; it refreshes every few seconds, caches the list as `chats-cache.json` (0600) under the state directory, marks normal unread conversations with a red `[N]` badge and bold name and muted conversations with a dim gray `[N]` badge without bold naming, shows a proportional scrollbar/percentage when overflowing, and follows stable ids instead of list position
 - `[` / `]` select an image placeholder; `o` or clicking the placeholder/`[显示]` fetches and caches the PNG and opens it in the system image viewer on demand (avatars excluded; screenshots and emoji/sticker images stay `[图片] [显示]` placeholders until opened; the TUI stays responsive)
 - `r` refresh chats and messages
 - `l` reopen the Feishu login page
@@ -58,7 +58,7 @@ real logged-in page when Feishu changes its frontend.
 `golder-feishu connect` registers `mcp:feishu`. Tools:
 
 - `feishu_status`: login and browser state
-- `feishu_chats`: visible conversation list; returns stable `id`, current `index`, name/preview/unread/muted; optional `query` filters name/preview
+- `feishu_chats`: main-list conversation snapshot (background-paged and cached); returns stable `id`, current `index`, name/preview/unread/muted; optional `query` filters name/preview
 - `feishu_messages`: visible messages of one conversation; target by `chat_id` or `name` (either is enough; legacy `chat_index` is positional and can shift); optional `query` filters sender/text/`[图片]`, and `include_images: true` attaches up to 8 PNG image blocks on demand (`image_count` placeholders are always reported)
 - `feishu_send`: target by `chat_id` or `name` and send `text` immediately; the selected conversation title is verified before typing/sending (visible to other people and cannot be undone).
 
@@ -70,4 +70,6 @@ visible to other people and cannot be undone.
 ## State
 
 `~/.local/state/golder-feishu/` (override `GOLDER_FEISHU_HOME` or `--state`). It
-contains the daemon socket, log and `chrome-profile/`; no cookies are copied out.
+contains the daemon socket, log, `chrome-profile/` and the 0600
+`chats-cache.json` conversation snapshot used to keep the full list responsive;
+no cookies are copied out.

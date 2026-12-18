@@ -94,6 +94,18 @@ type Browser struct {
 
 	targetID  string
 	sessionID string
+
+	evalMu sync.Mutex
+
+	feedMu     sync.Mutex
+	feedGen    string
+	feedCancel context.CancelFunc
+
+	chatCacheMu      sync.Mutex
+	chatCache        []Chat
+	chatCacheLoaded  bool
+	chatCacheSavedAt time.Time
+	chatWarm         bool
 }
 
 // NewBrowser reuses a Chrome left on the profile port, or starts a new headless
@@ -565,6 +577,8 @@ func navigated(ready, href string) bool {
 
 // eval runs one JavaScript expression in the page and returns the JSON value.
 func (b *Browser) eval(ctx context.Context, expr string) (json.RawMessage, error) {
+	b.evalMu.Lock()
+	defer b.evalMu.Unlock()
 	if b.sessionID == "" {
 		if err := b.ensurePage(ctx); err != nil {
 			return nil, err
@@ -813,6 +827,13 @@ func (b *Browser) Open(ctx context.Context, target string) error {
 
 // Close stops the Chrome this process started. A reused browser is left alone.
 func (b *Browser) Close() error {
+	b.feedMu.Lock()
+	if b.feedCancel != nil {
+		b.feedCancel()
+		b.feedCancel = nil
+	}
+	b.feedGen = ""
+	b.feedMu.Unlock()
 	if b.ws != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = b.ws.send(ctx, "Browser.close", nil, "")
@@ -843,7 +864,8 @@ func (b *Browser) Close() error {
 // --- minimal CDP over websocket ---
 
 type cdpConn struct {
-	conn *websocket.Conn
+	conn    *websocket.Conn
+	writeMu sync.Mutex
 
 	mu      sync.Mutex
 	nextID  int64
@@ -960,10 +982,13 @@ func (c *cdpConn) send(ctx context.Context, method string, params any, sessionID
 		c.drop(id)
 		return nil, err
 	}
-	if err := c.conn.Write(ctx, websocket.MessageText, b); err != nil {
+	c.writeMu.Lock()
+	writeErr := c.conn.Write(ctx, websocket.MessageText, b)
+	c.writeMu.Unlock()
+	if writeErr != nil {
 		c.drop(id)
-		c.shutdown(err)
-		return nil, err
+		c.shutdown(writeErr)
+		return nil, writeErr
 	}
 	select {
 	case <-ctx.Done():

@@ -273,11 +273,14 @@ scrolls conversations or messages (hold Shift to select terminal text).
 Press `/` or `Ctrl+F` to focus the conversation search box above the list;
 typing filters the loaded conversations, Enter opens the selection, and Esc
 clears it. Opening a conversation shows the latest messages; the message pane
-has a proportional scrollbar and percentage when the history is taller than
-the pane. The conversation list refreshes in the background every few seconds
-and marks normal unread conversations with a red `[N]` badge and bold name;
-muted conversations use a dim gray `[N]` badge without bold naming. Selection
-and the active conversation follow stable chat ids rather than list position.
+and an overflowing conversation list show proportional scrollbars and
+percentages. The conversation list reads the main scrollable feeds sidebar
+(not the top quick-switch strip), pages in older chats in the background, and
+caches the full list in `chats-cache.json` under the state directory so
+repeated calls stay stable while live metadata refreshes. Normal unread
+conversations show a red `[N]` badge and bold name; muted conversations use a
+dim gray `[N]` badge without bold naming. Selection and the active conversation
+follow stable chat ids rather than list position.
 Images are not painted inline by default: each non-avatar image (message
 screenshots and emoji/sticker images) renders as a `[图片] [显示]` placeholder.
 `[`/`]` select one; `o` or clicking the placeholder/`[显示]` fetches the image,
