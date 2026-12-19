@@ -452,6 +452,30 @@ the person approves in the terminal. Weibo is read-only for the agent.
 socket. The daemon, started by you, is what uses the network. Do not put
 credentials in this table; logging in happens in the terminal.
 
+#### Start the daemon before using MCP
+
+For adapters configured with `network = false` (the default above), a daemon
+started by the MCP helper inherits Golder's extension sandbox and cannot reach
+the provider API. Start the daemon from a normal terminal first: `login` (for
+example `golder-bilibili login`) or `up` launches a network-capable daemon, and
+MCP helpers then reuse that running daemon over the local socket. The daemon
+stays up until you stop it, so later MCP calls do not need to start it again.
+
+If no daemon is running and MCP starts one itself, local calls such as
+`bili_status` still answer, but network calls fail with
+`connect: operation not permitted`. A Bilibili login then reports
+`bilibili: the cookie was not accepted` even though the cookie was saved:
+the sandboxed daemon could not reach `nav` to verify it. This is not an
+invalid cookie.
+
+To recover:
+
+1. Stop the sandboxed daemon with `<program> stop`.
+2. In a normal terminal, run `<program> login` (or `<program> up`) to start a
+   network-capable daemon and sign in.
+3. Confirm `<program> status`, then use MCP. Do not call MCP between `stop` and
+   `login`, or the helper may start a sandboxed daemon again.
+
 ### What the agent can do
 
 | Tool | Effect |
