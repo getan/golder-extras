@@ -864,7 +864,7 @@ func (m *TUI) View() string {
 	// The app name leads every frame, the same way golder-xueqiu leads with
 	// 雪球: without it the first line is a track title, and a person looking at
 	// a terminal cannot tell which program they are in.
-	fmt.Fprintf(&b, "%s  %s  %s\n", titleStyle.Render("云音乐"), np, dimStyle.Render(state))
+	fmt.Fprintf(&b, "%s %s  %s  %s\n", titleStyle.Render("云音乐"), dimStyle.Render("v"+Version), np, dimStyle.Render(state))
 	fmt.Fprintf(&b, "%s\n", dimStyle.Render(fmt.Sprintf(
 		"%s · 音量 %d%% · 队列 %d · %s %s · 喜欢 %d · 漫游 %d",
 		m.status.Backend, m.status.Volume, len(m.queue.Tracks), accountLine(m.status),

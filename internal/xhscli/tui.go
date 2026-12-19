@@ -285,8 +285,8 @@ func (m *TUI) View() string {
 	if m.loading {
 		session += " · 加载中…"
 	}
-	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("小红书"),
-		styleDim.Render(session), styleDim.Render("enter 打开 · r 刷新 · / 搜索 · l 登录 · j/k 移动 · q 退出"))
+	fmt.Fprintf(&b, "%s %s  %s  %s\n", styleTitle.Render("小红书"),
+		styleDim.Render("v"+Version), styleDim.Render(session), styleDim.Render("enter 打开 · r 刷新 · / 搜索 · l 登录 · j/k 移动 · q 退出"))
 	if m.searching {
 		b.WriteString(m.query.View() + "  (Enter 搜索 · Esc 取消)\n")
 	} else {

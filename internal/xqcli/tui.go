@@ -702,8 +702,8 @@ func (m *TUI) View() string {
 	if m.status.LoggedIn {
 		who = "已登录 " + m.status.UserID
 	}
-	fmt.Fprintf(&b, "%s  %s  %s\n", xqTitle.Render("雪球"), xqDim.Render(who),
-		xqDim.Render(fmt.Sprintf("自选 %d · 动态 %d", len(m.items), len(m.feed))))
+	fmt.Fprintf(&b, "%s %s  %s  %s\n", xqTitle.Render("雪球"), xqDim.Render("v"+Version),
+		xqDim.Render(who), xqDim.Render(fmt.Sprintf("自选 %d · 动态 %d", len(m.items), len(m.feed))))
 
 	for i, name := range xqViewNames {
 		label := fmt.Sprintf("%d %s", i+1, name)

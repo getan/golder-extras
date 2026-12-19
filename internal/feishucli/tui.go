@@ -1046,11 +1046,12 @@ func (m *TUI) View() string {
 	if m.loading {
 		session += " · 加载中…"
 	}
-	head := "飞书  " + session
+	version := "v" + Version
+	head := "飞书 " + version + "  " + session
 	if len(m.chats) > 0 {
 		head += fmt.Sprintf(" · %d 个会话", len(m.chats))
 	}
-	headStyled := styleTitle.Render("飞书") + "  " + styleDim.Render(session)
+	headStyled := styleTitle.Render("飞书") + " " + styleDim.Render(version) + "  " + styleDim.Render(session)
 	if len(m.chats) > 0 {
 		headStyled += styleDim.Render(fmt.Sprintf(" · %d 个会话", len(m.chats)))
 	}

@@ -295,8 +295,8 @@ func (m *TUI) View() string {
 	if m.status.LoggedIn {
 		who = "已登录 " + m.status.Name
 	}
-	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("微博"), styleDim.Render(who),
-		styleDim.Render(fmt.Sprintf("推荐 %d · 热搜 %d", len(m.hot), len(m.words))))
+	fmt.Fprintf(&b, "%s %s  %s  %s\n", styleTitle.Render("微博"), styleDim.Render("v"+Version),
+		styleDim.Render(who), styleDim.Render(fmt.Sprintf("推荐 %d · 热搜 %d", len(m.hot), len(m.words))))
 
 	for i, name := range viewNames {
 		label := fmt.Sprintf("%d %s", i+1, name)

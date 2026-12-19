@@ -436,8 +436,8 @@ func (m *TUI) View() string {
 	if m.loading {
 		session += " · 加载中…"
 	}
-	fmt.Fprintf(&b, "%s  %s  %s\n", styleTitle.Render("X 推荐流"),
-		styleDim.Render(session), styleDim.Render("enter 详情 · c 评论 · o 打开 · r 刷新 · l 登录 · p 发帖 · j/k 移动 · q 退出"))
+	fmt.Fprintf(&b, "%s %s  %s  %s\n", styleTitle.Render("X 推荐流"),
+		styleDim.Render("v"+Version), styleDim.Render(session), styleDim.Render("enter 详情 · c 评论 · o 打开 · r 刷新 · l 登录 · p 发帖 · j/k 移动 · q 退出"))
 
 	per := m.postsPerPage()
 	m.clamp()
