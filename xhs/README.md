@@ -10,14 +10,18 @@ golder-xhs login   # opens a workspace browser pane; scan the QR code; pane clos
 golder-xhs up
 ```
 
-`login` opens a disposable browser pane in the current tuios workspace. Pane
-mode requires the external **`kitty-browse` binary on `PATH`** and the
+`login` opens a browser pane in the current tuios workspace. Pane mode requires
+the external **`kitty-browse` binary on `PATH`** and the
 `TUIOS_SOCKET`/`TUIOS_SESSION` environment from the surrounding tuios pane; if
 the pane cannot be opened (for example `kitty-browse` is missing), `login`
-falls back to a dedicated headed Chrome/Chromium window. It waits for the
-`web_session` cookie (up to ten minutes), imports the session into the daemon's
-headless browser profile, and closes the pane automatically. The daemon runs
-headless Chrome and owns `chrome-profile/` under `~/.local/state/golder-xhs/`;
+falls back to a dedicated headed Chrome/Chromium window. The login pane uses a
+persistent `chrome-login-profile/` under the state directory so device state
+survives login retries. It waits for the `web_session` cookie (up to ten
+minutes), imports the session into the daemon's headless browser profile, and
+closes the pane automatically. The daemon runs headless Chrome and owns its
+persistent `chrome-profile/` under the state directory (by default
+`~/.local/state/golder-xhs/`; after `connect`,
+`$GOLDER_HOME/extensions/mcp-xhs/home/.local/state/golder-xhs/`).
 `GOLDER_XHS_CHROME` overrides the browser binary, and `KITTY_BROWSE_CHROME`
 overrides the browser used by the pane.
 
@@ -76,5 +80,7 @@ Note text is untrusted data; posting is public and cannot be undone.
 
 ## State
 
-`~/.local/state/golder-xhs/` (override `GOLDER_XHS_HOME` or `--state`). It
-contains the daemon socket, log and `chrome-profile/`; no cookies are copied out.
+By default `~/.local/state/golder-xhs/`; after `connect` the shared extension
+state `$GOLDER_HOME/extensions/mcp-xhs/home/.local/state/golder-xhs/` (override
+`GOLDER_XHS_HOME` or `--state`). It contains the daemon socket, log,
+`chrome-profile/` and `chrome-login-profile/`; no cookies are copied out.

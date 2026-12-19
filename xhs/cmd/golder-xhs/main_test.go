@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,7 @@ type fakeXhsCookieResult struct {
 type fakeXhsLoginPane struct {
 	mu      sync.Mutex
 	results []fakeXhsCookieResult
+	evals   []json.RawMessage
 	closed  int
 }
 
@@ -38,6 +41,19 @@ func (f *fakeXhsLoginPane) Cookies(ctx context.Context) ([]browserpane.Cookie, e
 		return nil, r.err
 	}
 	return append([]browserpane.Cookie(nil), r.cookies...), nil
+}
+
+func (f *fakeXhsLoginPane) Eval(ctx context.Context, script string) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.evals) == 0 {
+		return json.RawMessage("true"), nil
+	}
+	r := f.evals[0]
+	if len(f.evals) > 1 {
+		f.evals = f.evals[1:]
+	}
+	return r, nil
 }
 
 func (f *fakeXhsLoginPane) Close(ctx context.Context) error {
@@ -217,5 +233,47 @@ func TestXhsBrowserCookiesFromPanePreservesFields(t *testing.T) {
 	if c.Name != "web_session" || c.Value != "v1" || c.Domain != ".xiaohongshu.com" || c.Path != "/" ||
 		c.Expires != 1700000000 || !c.HTTPOnly || !c.Secure || c.Session || c.SameSite != "Lax" {
 		t.Fatalf("converted cookie = %+v", c)
+	}
+}
+
+func TestXhsLoginProfileDirLivesUnderStateDir(t *testing.T) {
+	state, err := xhscli.OpenState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := loginProfileDir(state)
+	if filepath.Dir(dir) != state.Dir || filepath.Base(dir) != "chrome-login-profile" {
+		t.Fatalf("loginProfileDir = %q, want under state dir %q", dir, state.Dir)
+	}
+	if rel, err := filepath.Rel(state.Dir, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Fatalf("login profile escapes state dir: rel=%q err=%v", rel, err)
+	}
+}
+
+func TestXhsLoginInPaneWaitsForRealLogin(t *testing.T) {
+	fastXhsLoginPolling(t)
+	guest := []browserpane.Cookie{{Name: "web_session", Value: "guest", Domain: ".xiaohongshu.com"}}
+	pane := &fakeXhsLoginPane{
+		results: []fakeXhsCookieResult{{cookies: guest}},
+		evals:   []json.RawMessage{json.RawMessage("false"), json.RawMessage("false"), json.RawMessage("true")},
+	}
+	var out bytes.Buffer
+	open := func(ctx context.Context, url string) (loginPane, error) { return pane, nil }
+	syncCalls := 0
+	syncCookies := func(ctx context.Context, cookies []browserpane.Cookie) (xhscli.Status, error) {
+		syncCalls++
+		return xhscli.Status{LoggedIn: true}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	handled, err := loginInPane(ctx, &out, open, syncCookies)
+	if !handled || err != nil {
+		t.Fatalf("loginInPane = %v, %v", handled, err)
+	}
+	if syncCalls != 1 {
+		t.Fatalf("syncCalls = %d, want 1 after real login", syncCalls)
+	}
+	if pane.closeCalls() != 1 {
+		t.Fatalf("pane Close calls = %d, want 1", pane.closeCalls())
 	}
 }

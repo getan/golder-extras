@@ -47,6 +47,14 @@ func (b *Browser) captureTimeline(ctx context.Context, page string, limit int, m
 		return nil, err
 	}
 	collector := &noteCollector{notes: make(map[string]Note), limit: limit}
+	capture := &timelineCapture{
+		collector: collector,
+		pending:   make(map[string]struct{}),
+		fetchBody: func(ctx context.Context, requestID string) (json.RawMessage, error) {
+			return b.ws.send(ctx, "Network.getResponseBody",
+				map[string]any{"requestId": requestID}, b.sessionID)
+		},
+	}
 	deadline := time.Now().Add(captureTimeout)
 	lastScroll := time.Time{}
 	for time.Now().Before(deadline) {
@@ -55,15 +63,22 @@ func (b *Browser) captureTimeline(ctx context.Context, page string, limit int, m
 		}
 		select {
 		case ev := <-b.ws.events:
-			if ev.SessionID != b.sessionID || ev.Method != "Network.responseReceived" {
-				continue
-			}
-			b.collectResponse(ctx, ev.Params, match, collector)
+			capture.handleEvent(ctx, ev, b.sessionID, match)
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
 		if time.Since(lastScroll) > 1200*time.Millisecond {
 			_ = b.scroll(ctx)
 			lastScroll = time.Now()
+		}
+	}
+	if collector.count() == 0 {
+		for requestID := range capture.pending {
+			capture.readBody(ctx, requestID)
+			if collector.count() > 0 {
+				break
+			}
 		}
 	}
 	notes := collector.list()
@@ -76,7 +91,42 @@ func (b *Browser) captureTimeline(ctx context.Context, page string, limit int, m
 	return notes, nil
 }
 
-func (b *Browser) collectResponse(ctx context.Context, params json.RawMessage, match func(string) bool, collector *noteCollector) {
+type timelineCapture struct {
+	collector *noteCollector
+	pending   map[string]struct{}
+	fetchBody func(context.Context, string) (json.RawMessage, error)
+}
+
+func (c *timelineCapture) handleEvent(ctx context.Context, ev cdpEvent, sessionID string, match func(string) bool) {
+	if ev.SessionID != sessionID {
+		return
+	}
+	switch ev.Method {
+	case "Network.responseReceived":
+		if requestID, ok := timelineResponseRequest(ev.Params, match, c.collector); ok {
+			c.pending[requestID] = struct{}{}
+		}
+	case "Network.loadingFinished":
+		requestID := eventRequestID(ev.Params)
+		if requestID == "" {
+			return
+		}
+		if _, ok := c.pending[requestID]; !ok {
+			return
+		}
+		delete(c.pending, requestID)
+		c.readBody(ctx, requestID)
+	case "Network.loadingFailed":
+		if requestID := eventRequestID(ev.Params); requestID != "" {
+			delete(c.pending, requestID)
+		}
+	}
+}
+
+func timelineResponseRequest(params json.RawMessage, match func(string) bool, collector *noteCollector) (string, bool) {
+	if isPreflightEvent(params) {
+		return "", false
+	}
 	var ev struct {
 		RequestID string `json:"requestId"`
 		Response  struct {
@@ -84,17 +134,42 @@ func (b *Browser) collectResponse(ctx context.Context, params json.RawMessage, m
 			Status int    `json:"status"`
 		} `json:"response"`
 	}
-	if json.Unmarshal(params, &ev) != nil || !match(ev.Response.URL) {
-		return
+	if json.Unmarshal(params, &ev) != nil || ev.RequestID == "" || !match(ev.Response.URL) {
+		return "", false
 	}
 	if ev.Response.Status >= 400 {
 		collector.setErr(fmt.Errorf("Xiaohongshu returned HTTP %d", ev.Response.Status))
-		return
+		return "", false
 	}
-	raw, err := b.ws.send(ctx, "Network.getResponseBody",
-		map[string]any{"requestId": ev.RequestID}, b.sessionID)
+	return ev.RequestID, true
+}
+
+func eventRequestID(params json.RawMessage) string {
+	var ev struct {
+		RequestID string `json:"requestId"`
+	}
+	if json.Unmarshal(params, &ev) != nil {
+		return ""
+	}
+	return ev.RequestID
+}
+
+func (c *timelineCapture) readBody(ctx context.Context, requestID string) {
+	var raw json.RawMessage
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		raw, err = c.fetchBody(ctx, requestID)
+		if err == nil || !isResponseNotReadyError(err) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
 	if err != nil {
-		collector.setErr(err)
+		c.collector.setErr(err)
 		return
 	}
 	var body struct {
@@ -108,17 +183,33 @@ func (b *Browser) collectResponse(ctx context.Context, params json.RawMessage, m
 	if body.Base64Encoded {
 		decoded, err := base64.StdEncoding.DecodeString(body.Body)
 		if err != nil {
-			collector.setErr(err)
+			c.collector.setErr(err)
 			return
 		}
 		data = decoded
 	}
 	notes, err := ParseFeed(data)
 	if err != nil {
-		collector.setErr(err)
+		c.collector.setErr(err)
 		return
 	}
-	collector.add(notes)
+	c.collector.add(notes)
+}
+
+func isResponseNotReadyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return strings.Contains(text, "No data found for resource") ||
+		strings.Contains(text, "No resource with given identifier found")
+}
+
+func isPreflightEvent(params json.RawMessage) bool {
+	var ev struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(params, &ev) == nil && strings.EqualFold(ev.Type, "Preflight")
 }
 
 func isHomefeedResponse(rawURL string) bool {

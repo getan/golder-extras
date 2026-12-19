@@ -479,27 +479,16 @@ func (b *Browser) navigate(ctx context.Context, url string) error {
 	return fmt.Errorf("page did not finish loading: %s", url)
 }
 
-// LoggedIn reports whether the profile has an xiaohongshu web_session cookie.
+// LoggedIn reports whether Xiaohongshu's page considers the profile signed in.
 func (b *Browser) LoggedIn(ctx context.Context) (bool, error) {
 	if err := b.ensurePage(ctx); err != nil {
 		return false, err
 	}
-	var out struct {
-		Cookies []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-		} `json:"cookies"`
-	}
-	if err := b.ws.call(ctx, b.sessionID, "Network.getCookies",
-		map[string]any{"urls": []string{"https://www.xiaohongshu.com/", "https://xiaohongshu.com/"}}, &out); err != nil {
+	raw, err := b.eval(ctx, LoggedInProbeJS)
+	if err != nil {
 		return false, err
 	}
-	for _, cookie := range out.Cookies {
-		if cookie.Name == "web_session" && cookie.Value != "" {
-			return true, nil
-		}
-	}
-	return false, nil
+	return ParseLoggedInProbe(raw), nil
 }
 
 // Login opens Xiaohongshu's login page in the owned browser window.
@@ -694,7 +683,8 @@ func (c *cdpConn) readLoop() {
 			}
 			continue
 		}
-		if msg.Method == "Network.responseReceived" {
+		switch msg.Method {
+		case "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed":
 			select {
 			case c.events <- cdpEvent{Method: msg.Method, Params: msg.Params, SessionID: msg.SessionID}:
 			default:

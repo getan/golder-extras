@@ -4,11 +4,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -206,6 +208,7 @@ var (
 // loginPane is the subset of a browserpane.Session used by interactive login.
 type loginPane interface {
 	Cookies(ctx context.Context) ([]browserpane.Cookie, error)
+	Eval(ctx context.Context, script string) (json.RawMessage, error)
 	Close(ctx context.Context) error
 }
 
@@ -230,9 +233,17 @@ func login(ctx context.Context, state xhscli.State, out io.Writer) error {
 		return nil
 	}
 	if browserpane.Available() {
+		profileDir := loginProfileDir(state)
 		handled, err := loginInPane(ctx, out,
 			func(ctx context.Context, url string) (loginPane, error) {
-				sess, err := browserpane.Open(ctx, browserpane.Options{URL: url, Name: "xhs-login"})
+				if err := os.MkdirAll(profileDir, 0o700); err != nil {
+					return nil, fmt.Errorf("create XHS login profile: %w", err)
+				}
+				sess, err := browserpane.Open(ctx, browserpane.Options{
+					URL:        url,
+					Name:       "xhs-login",
+					ProfileDir: profileDir,
+				})
 				if err != nil {
 					return nil, err
 				}
@@ -246,6 +257,10 @@ func login(ctx context.Context, state xhscli.State, out io.Writer) error {
 		}
 	}
 	return chromeLogin(ctx, state, out)
+}
+
+func loginProfileDir(state xhscli.State) string {
+	return filepath.Join(state.Dir, "chrome-login-profile")
 }
 
 // loginInPane opens a visible browser pane, waits for Xiaohongshu's
@@ -293,6 +308,16 @@ func loginInPane(
 		if !hasPaneCookie(cookies, xhsAuthCookie) {
 			continue
 		}
+		probe, probeErr := pane.Eval(ctx, xhscli.LoggedInProbeJS)
+		if probeErr != nil {
+			if ctx.Err() != nil {
+				return true, nil
+			}
+			continue
+		}
+		if !xhscli.ParseLoggedInProbe(probe) {
+			continue
+		}
 		st, syncErr := syncCookies(ctx, cookies)
 		if syncErr != nil {
 			if ctx.Err() != nil {
@@ -303,6 +328,9 @@ func loginInPane(
 		if st.ImportPending {
 			fmt.Fprintln(out, "登录会话已导入，后台浏览器仍在加载，稍后会自动生效。")
 			return true, nil
+		}
+		if !st.LoggedIn {
+			continue
 		}
 		fmt.Fprintln(out, "已检测到小红书登录状态。")
 		fmt.Fprintln(out, "登录会话已同步到后台浏览器。")
