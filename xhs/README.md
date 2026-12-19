@@ -49,10 +49,11 @@ golder-xhs open "https://www.xiaohongshu.com/explore/<id>?xsec_token=..."
 
 ## Posting
 
-The creator platform uses a pure signature (`XYW_` prefix: MD5 + AES-128-CBC
-with fixed key/iv) rather than the main-site JS signing, so posting is plain
-HTTP: the browser only supplies the logged-in cookies, then Go signs and calls
-the upload permit, PUT upload, and `/web_api/sns/v2/note` endpoints.
+The publish flow runs inside the owned Xiaohongshu creator page: the browser
+uploads the selected media through the page's file input, fills the title and
+rich-text editor, clicks the page's publish button and reads the page's own
+publish response. This keeps the real cookies, request headers and creator-page
+JavaScript signing in the loop.
 
 ```sh
 golder-xhs post -title "周末露营" -media a.jpg,b.png "正文描述"
@@ -62,9 +63,8 @@ golder-xhs approve <id>
 golder-xhs deny <id>
 ```
 
-Image notes accept jpg/png/gif (up to 18); video notes accept one mp4/mov and
-use ffmpeg/ffprobe for the first-frame cover and metadata. The title is limited
-to 20 characters.
+Image notes accept jpg/png/webp (up to 18); video notes accept one mp4/mov. The
+title is limited to 20 characters.
 
 ## MCP
 

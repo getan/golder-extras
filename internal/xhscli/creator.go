@@ -612,12 +612,12 @@ func classifyMedia(media []string) (images []string, videos []string, err error)
 			return nil, nil, fmt.Errorf("media %q is not a regular file", p)
 		}
 		switch strings.ToLower(filepath.Ext(abs)) {
-		case ".jpg", ".jpeg", ".png", ".gif":
+		case ".jpg", ".jpeg", ".png", ".webp":
 			images = append(images, abs)
 		case ".mp4", ".mov", ".m4v":
 			videos = append(videos, abs)
 		default:
-			return nil, nil, fmt.Errorf("xiaohongshu media supports jpg/png/gif images or mp4/mov video (got %s)", filepath.Ext(abs))
+			return nil, nil, fmt.Errorf("xiaohongshu media supports jpg/png/webp images or mp4/mov video (got %s)", filepath.Ext(abs))
 		}
 	}
 	if len(images) == 0 && len(videos) == 0 {
@@ -664,9 +664,10 @@ func imageInfo(path string) (uploadedImage, error) {
 	return uploadedImage{Width: cfg.Width, Height: cfg.Height, Size: info.Size(), MimeType: mimeType}, nil
 }
 
-// CreatorPost publishes an image or video note through the Xiaohongshu creator
-// API. The browser is only used to read the logged-in cookies; signing, upload
-// and publishing are plain HTTP requests.
+// CreatorPost publishes an image or video note through the real Xiaohongshu
+// creator publish page. The page performs the upload, signing and publish
+// request, so the browser's own cookies, headers and anti-abuse signatures stay
+// in the page instead of being reconstructed by a Go HTTP client.
 func (b *Browser) CreatorPost(ctx context.Context, title, desc string, media []string) (Posted, error) {
 	title = strings.TrimSpace(title)
 	desc = strings.TrimSpace(desc)
@@ -680,26 +681,10 @@ func (b *Browser) CreatorPost(ctx context.Context, title, desc string, media []s
 	if err != nil {
 		return Posted{}, err
 	}
-	api, err := b.newCreatorAPI(ctx)
-	if err != nil {
-		return Posted{}, err
-	}
-	var payload []byte
 	if len(videos) > 0 {
-		payload, err = api.prepareVideoNote(ctx, title, desc, videos[0])
-	} else {
-		payload, err = api.prepareImageNote(ctx, title, desc, images)
+		return b.publishCreatorPage(ctx, title, desc, videos, true)
 	}
-	if err != nil {
-		return Posted{}, err
-	}
-	posted, err := api.publishNote(ctx, payload)
-	if err != nil {
-		return Posted{}, err
-	}
-	posted.Title = title
-	posted.Desc = desc
-	return posted, nil
+	return b.publishCreatorPage(ctx, title, desc, images, false)
 }
 
 func (c *creatorAPI) prepareImageNote(ctx context.Context, title, desc string, paths []string) ([]byte, error) {

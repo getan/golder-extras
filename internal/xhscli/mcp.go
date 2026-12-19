@@ -83,7 +83,7 @@ func NewMCPServer(state State) *mcpsrv.Server {
 		Name: "xhs_post",
 		Description: "Publish an image or video note to Xiaohongshu. Nothing is posted on the first call: it returns a confirmation ticket " +
 			"the person must approve in the terminal (`golder-xhs pending` then `golder-xhs approve <id>`), then call again with confirm_id. " +
-			"Requires a title (<=20 chars) and one or more local image files (jpg/png/gif, up to 18) or one video (mp4/mov).",
+			"Requires a title (<=20 chars) and one or more local image files (jpg/png/webp, up to 18) or one video (mp4/mov).",
 		Schema: json.RawMessage(xhsPostSchema),
 		Handle: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var p postParams

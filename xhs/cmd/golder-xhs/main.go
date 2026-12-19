@@ -63,7 +63,7 @@ func run(args []string, out, errOut io.Writer) error {
 	version := fs.Bool("version", false, "print the version")
 	limit := fs.Int("limit", 0, "for home/search: how many notes (1-50, default 20)")
 	title := fs.String("title", "", "for post: note title (<=20 chars)")
-	media := fs.String("media", "", "for post: comma-separated image files (jpg/png/gif) or one video (mp4/mov)")
+	media := fs.String("media", "", "for post: comma-separated image files (jpg/png/webp) or one video (mp4/mov)")
 	dryRun := fs.Bool("dry-run", false, "for connect: print the commands instead of running them")
 	if err := fs.Parse(reorderFlags(rest)); err != nil {
 		return err
