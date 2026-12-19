@@ -137,6 +137,23 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				logf("search %q: %d notes", p.Keyword, len(res.Notes))
 			}
 			return res, err
+		case "note":
+			var p struct {
+				URL string `json:"url"`
+			}
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			if p.URL == "" {
+				return nil, fmt.Errorf("url is required")
+			}
+			note, err := svc.Note(ctx, p.URL)
+			if err != nil {
+				logf("note: %v", err)
+			} else {
+				logf("note: %s", note.Title)
+			}
+			return note, err
 		case "open":
 			var p struct {
 				URL string `json:"url"`

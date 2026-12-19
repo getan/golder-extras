@@ -23,6 +23,9 @@ type TUI struct {
 	cursor, offset int
 	detail         bool
 	detailScroll   int
+	detailNote     Note
+	detailURL      string
+	detailLoading  bool
 	status         Status
 	loading        bool
 	autoTried      bool
@@ -46,6 +49,12 @@ type tuiNotesMsg struct {
 type tuiActionMsg struct {
 	st Status
 	er error
+}
+
+type tuiDetailMsg struct {
+	note Note
+	url  string
+	er   error
 }
 
 type tuiTickMsg time.Time
@@ -121,6 +130,14 @@ func (m *TUI) openSelected() tea.Cmd {
 	}
 }
 
+func (m *TUI) loadDetail(url string) tea.Cmd {
+	return func() tea.Msg {
+		var note Note
+		err := CallOnce(m.ctx, m.state, "note", map[string]string{"url": url}, &note)
+		return tuiDetailMsg{note: note, url: url, er: err}
+	}
+}
+
 func (m *TUI) showErr(err error) {
 	m.err, m.msg = err, ""
 	m.errTicks = tuiErrorTicks
@@ -168,6 +185,25 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clearErr()
 		m.msg = "浏览器操作已发送"
 		return m, m.refreshStatus()
+	case tuiDetailMsg:
+		if !m.detail || msg.url != m.detailURL {
+			return m, nil
+		}
+		m.detailLoading = false
+		if msg.er != nil {
+			m.showErr(msg.er)
+			return m, nil
+		}
+		m.clearErr()
+		if msg.note.URL == "" {
+			msg.note.URL = m.detailURL
+		}
+		m.detailNote = msg.note
+		if maxScroll := m.detailMaxScroll(); m.detailScroll > maxScroll {
+			m.detailScroll = maxScroll
+		}
+		m.msg = "已加载笔记正文"
+		return m, nil
 	case tuiTickMsg:
 		if m.err != nil {
 			if m.errTicks > 0 {
@@ -215,6 +251,10 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.detail = false
 			m.detailScroll = 0
+			m.detailLoading = false
+			m.detailNote = Note{}
+			m.detailURL = ""
+			m.clearErr()
 		case "o":
 			return m, m.openSelected()
 		case "j", "down":
@@ -257,8 +297,15 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clamp()
 	case "enter":
 		if m.cursor >= 0 && m.cursor < len(m.notes) {
+			n := m.notes[m.cursor]
 			m.detail = true
 			m.detailScroll = 0
+			m.detailNote = n
+			m.detailURL = n.URL
+			m.detailLoading = n.URL != ""
+			if n.URL != "" {
+				return m, m.loadDetail(n.URL)
+			}
 		}
 	case "o":
 		return m, m.openSelected()
@@ -361,6 +408,9 @@ func (m *TUI) View() string {
 	if m.msg != "" {
 		status = m.msg
 	}
+	if m.detailLoading {
+		status = "正文加载中… · " + status
+	}
 	if m.err != nil {
 		status = styleErr.Render("错误: " + m.err.Error())
 	} else if m.status.Message != "" {
@@ -414,7 +464,7 @@ func (m *TUI) detailLines(width int) []string {
 	if m.cursor < 0 || m.cursor >= len(m.notes) {
 		return []string{styleDim.Render("没有可查看的笔记")}
 	}
-	n := m.notes[m.cursor]
+	n := m.detailNoteValue()
 	width = maxInt(width, 12)
 	contentW := maxInt(width-4, 8)
 	var lines []string
@@ -457,7 +507,9 @@ func (m *TUI) detailLines(width int) []string {
 			}
 		}
 	}
-	if title == "" && desc == "" {
+	if m.detailLoading {
+		lines = append(lines, "  "+styleDim.Render("正文加载中…"))
+	} else if title == "" && desc == "" {
 		lines = append(lines, "  "+styleDim.Render("（无文字）"))
 	}
 	if len(n.Tags) > 0 {
@@ -473,6 +525,17 @@ func (m *TUI) detailLines(width int) []string {
 		lines = append(lines, styleDim.Render("链接: ")+styleURL.Render(clipDisplay(n.URL, maxInt(width-8, 4))))
 	}
 	return lines
+}
+
+func (m *TUI) detailNoteValue() Note {
+	if m.detailNote.ID != "" || m.detailNote.Title != "" || m.detailNote.Desc != "" ||
+		m.detailNote.URL != "" || m.detailNote.Author != "" {
+		return m.detailNote
+	}
+	if m.cursor >= 0 && m.cursor < len(m.notes) {
+		return m.notes[m.cursor]
+	}
+	return Note{}
 }
 
 func (m *TUI) detailMaxScroll() int {

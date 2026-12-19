@@ -24,7 +24,7 @@ import (
 
 var commands = map[string]bool{
 	"up": true, "ui": true, "daemon": true, "login": true, "mcp": true,
-	"status": true, "home": true, "search": true, "open": true,
+	"status": true, "home": true, "search": true, "note": true, "open": true,
 	"post": true, "pending": true, "approve": true, "deny": true, "stop": true,
 	"connect": true, "print-config": true,
 }
@@ -144,6 +144,17 @@ func run(args []string, out, errOut io.Writer) error {
 			return err
 		}
 		printNotes(out, res)
+		return nil
+	case "note":
+		url := strings.TrimSpace(fs.Arg(0))
+		if url == "" {
+			return fmt.Errorf("usage: golder-xhs note <url>")
+		}
+		var note xhscli.Note
+		if err := xhscli.CallOnce(ctx, state, "note", map[string]string{"url": url}, &note); err != nil {
+			return err
+		}
+		printNotes(out, xhscli.FeedResult{Notes: []xhscli.Note{note}})
 		return nil
 	case "open":
 		url := strings.TrimSpace(fs.Arg(0))
@@ -548,6 +559,7 @@ func usage(out io.Writer) {
   golder-xhs login         log in to Xiaohongshu in a workspace browser pane
   golder-xhs home          print the explore/homefeed notes
   golder-xhs search <kw>   search notes by keyword
+	  golder-xhs note <url>    fetch one note's full text from its detail page
   golder-xhs open <url>    open one note in the browser
   golder-xhs post -title <title> -media a.jpg,b.png [desc]
                            publish an image or video note (confirmed in this CLI)
@@ -563,6 +575,6 @@ func usage(out io.Writer) {
 The daemon runs headless Chrome with a dedicated profile under the state directory.
 Run golder-xhs login once to open a disposable workspace browser pane (falling
 back to a headed Chrome window when no pane is available), then golder-xhs up
-renders the explore feed from API responses captured while the real page scrolls.
-TUI: r refresh, / search, enter opens the selected note, l login, j/k move, q exits.`)
+renders the explore feed from the page state and API responses captured while the real page scrolls.
+TUI: r refresh, / search, enter shows the selected note detail, l login, j/k move, q exits.`)
 }

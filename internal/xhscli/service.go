@@ -194,6 +194,22 @@ func (s *Service) Search(ctx context.Context, keyword string, limit int) (FeedRe
 	return FeedResult{Notes: notes, Tab: "search:" + keyword, FetchedAt: s.lastFetch}, nil
 }
 
+// Note loads the full detail page for one note, including its complete text.
+func (s *Service) Note(ctx context.Context, url string) (Note, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return Note{}, err
+	}
+	note, err := b.FetchNote(ctx, url)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return Note{}, err
+	}
+	return note, nil
+}
+
 // Post publishes an image or video note through the Xiaohongshu creator API.
 func (s *Service) Post(ctx context.Context, title, desc string, media []string) (Posted, error) {
 	b, err := s.ensureBrowser(ctx)

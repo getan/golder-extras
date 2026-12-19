@@ -14,15 +14,25 @@ func TestTUIEnterOpensDetailAndEscReturns(t *testing.T) {
 	m.notes = []Note{{
 		Author: "某作者",
 		Title:  "这是一条笔记标题",
-		Desc:   "完整正文第一段\n完整正文第二段",
 		URL:    "https://www.xiaohongshu.com/explore/note1",
-		Likes:  3, Collects: 2, Comments: 1,
 	}}
 	m.cursor = 0
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd != nil || !m.detail {
-		t.Fatalf("enter: cmd=%v detail=%v", cmd != nil, m.detail)
+	if cmd == nil || !m.detail || !m.detailLoading {
+		t.Fatalf("enter: cmd=%v detail=%v loading=%v", cmd != nil, m.detail, m.detailLoading)
 	}
+	if view := m.View(); !strings.Contains(view, "正文加载中…") {
+		t.Fatalf("detail loading state missing:\n%s", view)
+	}
+	full := Note{
+		ID:     "note1",
+		Author: "某作者",
+		Title:  "这是一条笔记标题",
+		Desc:   "完整正文第一段\n完整正文第二段",
+		URL:    "https://www.xiaohongshu.com/explore/note1",
+		Likes:  3, Collects: 2, Comments: 1,
+	}
+	_, _ = m.Update(tuiDetailMsg{note: full, url: m.detailURL})
 	view := m.View()
 	for _, want := range []string{"笔记详情", "某作者", "这是一条笔记标题", "完整正文第一段", "完整正文第二段", "♥ 3", "链接:", "https://www.xiaohongshu.com/explore/note1"} {
 		if !strings.Contains(view, want) {
