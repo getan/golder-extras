@@ -611,9 +611,17 @@ func creatorPublishPageSucceeded(st creatorPublishPageState) bool {
 }
 
 func (b *Browser) clickCreatorPublish(ctx context.Context, title, desc string) (Posted, error) {
+	b.dismissCreatorSuggestion(ctx)
 	x, y, err := b.creatorPublishButtonCenter(ctx)
 	if err != nil {
 		return Posted{}, err
+	}
+	uncovered := fmt.Sprintf(`(() => {
+  const elements = document.elementsFromPoint(%f, %f);
+  return elements.length > 0 && elements[0].tagName === 'XHS-PUBLISH-BTN';
+})()`, x, y)
+	if err := b.waitForCreatorBool(ctx, uncovered, 5*time.Second); err != nil {
+		return Posted{}, fmt.Errorf("Xiaohongshu publish button was covered before click: %w", err)
 	}
 	b.drainEvents()
 	for _, params := range []map[string]any{
@@ -694,4 +702,26 @@ func (b *Browser) clickCreatorPublish(ctx context.Context, title, desc string) (
 		suffix += ": " + snippet
 	}
 	return Posted{}, fmt.Errorf("Xiaohongshu publish was not confirmed within 60s%s", suffix)
+}
+
+func (b *Browser) dismissCreatorSuggestion(ctx context.Context) {
+	for i := 0; i < 2; i++ {
+		hasPopup, err := b.evalBool(ctx, `!!document.querySelector('.tippy-box')`)
+		if err != nil || !hasPopup {
+			break
+		}
+		for _, eventType := range []string{"keyDown", "keyUp"} {
+			_ = b.ws.call(ctx, b.sessionID, "Input.dispatchKeyEvent", map[string]any{
+				"type": eventType, "key": "Escape", "code": "Escape",
+				"windowsVirtualKeyCode": 27, "nativeVirtualKeyCode": 27,
+			}, nil)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	_, _ = b.evalBool(ctx, `(() => {
+  const active = document.activeElement;
+  if (active && active.blur) active.blur();
+  return true;
+})()`)
+	time.Sleep(150 * time.Millisecond)
 }
