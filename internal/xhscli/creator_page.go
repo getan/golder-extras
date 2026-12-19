@@ -338,39 +338,41 @@ func (b *Browser) creatorPublishButtonCenter(ctx context.Context) (float64, floa
 	if !ok || backendID == 0 {
 		return 0, 0, fmt.Errorf("Xiaohongshu publish button was not found in the page shadow root")
 	}
-	raw, err = b.ws.send(ctx, "DOM.getBoxModel",
-		map[string]any{"backendNodeId": backendID}, b.sessionID)
+	var resolved struct {
+		Object struct {
+			ObjectID string `json:"objectId"`
+		} `json:"object"`
+	}
+	if err := b.ws.call(ctx, b.sessionID, "DOM.resolveNode",
+		map[string]any{"backendNodeId": backendID}, &resolved); err != nil {
+		return 0, 0, err
+	}
+	if resolved.Object.ObjectID == "" {
+		return 0, 0, fmt.Errorf("Xiaohongshu publish button could not be resolved")
+	}
+	raw, err = b.ws.send(ctx, "Runtime.callFunctionOn", map[string]any{
+		"objectId": resolved.Object.ObjectID,
+		"functionDeclaration": `function() {
+  const rect = this.getBoundingClientRect();
+  return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+}`,
+		"returnByValue": true,
+	}, b.sessionID)
 	if err != nil {
 		return 0, 0, err
 	}
-	var box struct {
-		Model struct {
-			Content []float64 `json:"content"`
-		} `json:"model"`
+	var position struct {
+		Result struct {
+			Value struct {
+				X float64 `json:"x"`
+				Y float64 `json:"y"`
+			} `json:"value"`
+		} `json:"result"`
 	}
-	if err := json.Unmarshal(raw, &box); err != nil || len(box.Model.Content) < 8 {
-		return 0, 0, fmt.Errorf("Xiaohongshu publish button had no usable box model")
+	if err := json.Unmarshal(raw, &position); err != nil || position.Result.Value.X == 0 || position.Result.Value.Y == 0 {
+		return 0, 0, fmt.Errorf("Xiaohongshu publish button had no usable viewport position")
 	}
-	xs := []float64{box.Model.Content[0], box.Model.Content[2], box.Model.Content[4], box.Model.Content[6]}
-	ys := []float64{box.Model.Content[1], box.Model.Content[3], box.Model.Content[5], box.Model.Content[7]}
-	minX, maxX, minY, maxY := xs[0], xs[0], ys[0], ys[0]
-	for _, x := range xs[1:] {
-		if x < minX {
-			minX = x
-		}
-		if x > maxX {
-			maxX = x
-		}
-	}
-	for _, y := range ys[1:] {
-		if y < minY {
-			minY = y
-		}
-		if y > maxY {
-			maxY = y
-		}
-	}
-	return (minX + maxX) / 2, (minY + maxY) / 2, nil
+	return position.Result.Value.X, position.Result.Value.Y, nil
 }
 
 type creatorPublishPending struct {
@@ -614,19 +616,11 @@ func (b *Browser) clickCreatorPublish(ctx context.Context, title, desc string) (
 		return Posted{}, err
 	}
 	b.drainEvents()
-	for _, event := range []struct {
-		method string
-		button bool
-	}{
-		{"mouseMoved", false},
-		{"mousePressed", true},
-		{"mouseReleased", true},
+	for _, params := range []map[string]any{
+		{"type": "mouseMoved", "x": x, "y": y},
+		{"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1},
+		{"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1},
 	} {
-		params := map[string]any{"type": event.method, "x": x, "y": y}
-		if event.button {
-			params["button"] = "left"
-			params["clickCount"] = 1
-		}
 		if err := b.ws.call(ctx, b.sessionID, "Input.dispatchMouseEvent", params, nil); err != nil {
 			return Posted{}, fmt.Errorf("click Xiaohongshu publish button: %w", err)
 		}
@@ -692,12 +686,12 @@ func (b *Browser) clickCreatorPublish(ctx context.Context, title, desc string) (
 		posted.Desc = desc
 		return posted, nil
 	}
-	suffix := ""
+	suffix := fmt.Sprintf(" (clicked %.1f,%.1f at %s)", x, y, lastState.Href)
 	if snippet := strings.TrimSpace(lastState.Text); snippet != "" {
 		if len(snippet) > 160 {
 			snippet = snippet[len(snippet)-160:]
 		}
-		suffix = ": " + snippet
+		suffix += ": " + snippet
 	}
 	return Posted{}, fmt.Errorf("Xiaohongshu publish was not confirmed within 60s%s", suffix)
 }

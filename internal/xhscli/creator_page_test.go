@@ -64,3 +64,19 @@ func TestClassifyMediaMatchesCreatorFormats(t *testing.T) {
 		t.Fatal("creator page does not accept gif; it must be rejected before upload")
 	}
 }
+
+func TestFindCreatorPublishButton(t *testing.T) {
+	tree := creatorDOMNodeInfo{
+		NodeName: "XHS-PUBLISH-BTN",
+		ShadowRoots: []creatorDOMNodeInfo{{
+			Children: []creatorDOMNodeInfo{
+				{NodeName: "BUTTON", Attributes: []string{"class", "ce-btn white"}, BackendNodeID: 1},
+				{NodeName: "BUTTON", Attributes: []string{"class", "ce-btn bg-red"}, BackendNodeID: 42},
+			},
+		}},
+	}
+	got, ok := findCreatorPublishButton(tree)
+	if !ok || got != 42 {
+		t.Fatalf("publish button backend id = %d ok=%v, want 42/true", got, ok)
+	}
+}
