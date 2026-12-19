@@ -30,7 +30,8 @@ overrides the browser used by the pane.
 - `r` refresh the explore/homefeed timeline
 - `/` search notes by keyword
 - `l` reopen the login page
-- `enter` / `o` open the selected note in the browser
+- `enter` open the selected note detail view in the TUI (`Esc` back, `j`/`k` scroll, `o` open in browser)
+- `o` open the selected note in the browser
 - `j` / `k` move
 - `q` exit and stop the daemon and its browser
 

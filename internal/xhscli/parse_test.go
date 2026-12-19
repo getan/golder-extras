@@ -118,6 +118,19 @@ func TestParseFeedNoteDetail(t *testing.T) {
 	}
 }
 
+func TestParseFeedDisplayTitle(t *testing.T) {
+	body := `{"data":{"items":[{"id":"x1","model_type":"note",
+      "note_card":{"display_title":"新的标题字段","user":{"nickname":"作者"},
+        "interact_info":{"liked_count":7}}}]}}`
+	notes, err := ParseFeed([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0].Title != "新的标题字段" || notes[0].Author != "作者" || notes[0].Likes != 7 {
+		t.Fatalf("notes = %+v", notes)
+	}
+}
+
 func TestParseCount(t *testing.T) {
 	cases := map[any]int{
 		"1.2万":     12000,

@@ -89,7 +89,7 @@ func parseNoteCard(id, token string, card map[string]any) (Note, bool) {
 	note := Note{
 		ID:        id,
 		XsecToken: token,
-		Title:     stringValue(card["title"]),
+		Title:     firstNonEmpty(stringValue(card["title"]), stringValue(card["display_title"])),
 		Desc:      stringValue(card["desc"]),
 		Type:      stringValue(card["type"]),
 		Author:    stringValue(user["nickname"]),

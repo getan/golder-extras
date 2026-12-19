@@ -21,6 +21,8 @@ type TUI struct {
 	width, height  int
 	notes          []Note
 	cursor, offset int
+	detail         bool
+	detailScroll   int
 	status         Status
 	loading        bool
 	autoTried      bool
@@ -204,6 +206,28 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.query, cmd = m.query.Update(msg)
 		return m, cmd
 	}
+	if m.detail {
+		switch msg.String() {
+		case "q", "ctrl+c":
+			var st Status
+			_ = CallOnce(m.ctx, m.state, "shutdown", nil, &st)
+			return m, tea.Quit
+		case "esc":
+			m.detail = false
+			m.detailScroll = 0
+		case "o":
+			return m, m.openSelected()
+		case "j", "down":
+			m.scrollDetail(1)
+		case "k", "up":
+			m.scrollDetail(-1)
+		case "g":
+			m.detailScroll = 0
+		case "G":
+			m.detailScroll = m.detailMaxScroll()
+		}
+		return m, nil
+	}
 	switch msg.String() {
 	case "q", "ctrl+c":
 		var st Status
@@ -231,7 +255,12 @@ func (m *TUI) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "G":
 		m.cursor = len(m.notes) - 1
 		m.clamp()
-	case "enter", "o":
+	case "enter":
+		if m.cursor >= 0 && m.cursor < len(m.notes) {
+			m.detail = true
+			m.detailScroll = 0
+		}
+	case "o":
 		return m, m.openSelected()
 	}
 	return m, nil
@@ -267,15 +296,20 @@ func (m *TUI) clamp() {
 }
 
 var (
-	styleTitle  = lipgloss.NewStyle().Bold(true)
-	styleActive = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	styleDim    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-	styleErr    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	styleTitle   = lipgloss.NewStyle().Bold(true)
+	styleActive  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	styleContent = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
+	styleURL     = lipgloss.NewStyle().Underline(true).Foreground(lipgloss.Color("39"))
+	styleDim     = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	styleErr     = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 )
 
 func (m *TUI) View() string {
 	if m.width == 0 {
 		return "loading…"
+	}
+	if m.detail {
+		return m.detailView()
 	}
 	var b strings.Builder
 	session := "未登录"
@@ -286,7 +320,7 @@ func (m *TUI) View() string {
 		session += " · 加载中…"
 	}
 	fmt.Fprintf(&b, "%s %s  %s  %s\n", styleTitle.Render("小红书"),
-		styleDim.Render("v"+Version), styleDim.Render(session), styleDim.Render("enter 打开 · r 刷新 · / 搜索 · l 登录 · j/k 移动 · q 退出"))
+		styleDim.Render("v"+Version), styleDim.Render(session), styleDim.Render("enter 详情 · o 打开 · r 刷新 · / 搜索 · l 登录 · j/k 移动 · q 退出"))
 	if m.searching {
 		b.WriteString(m.query.View() + "  (Enter 搜索 · Esc 取消)\n")
 	} else {
@@ -313,7 +347,7 @@ func (m *TUI) View() string {
 			}
 			n := m.notes[i]
 			head := noteHeadline(n)
-			body := clipDisplay(strings.ReplaceAll(n.Desc, "\n", " "), maxInt(m.width-4, 10))
+			body := clipDisplay(noteListText(n), maxInt(m.width-4, 10))
 			if i == m.cursor {
 				b.WriteString(styleActive.Render("› "+head) + "\n")
 				b.WriteString(styleActive.Render("  "+body) + "\n")
@@ -336,6 +370,155 @@ func (m *TUI) View() string {
 	return padToHeight(b.String(), m.height)
 }
 
+func (m *TUI) detailView() string {
+	width := maxInt(m.width, 10)
+	lines := m.detailLines(width)
+	bodyH := maxInt(m.height-2, 1)
+	maxScroll := maxInt(len(lines)-bodyH, 0)
+	if m.detailScroll < 0 {
+		m.detailScroll = 0
+	}
+	if m.detailScroll > maxScroll {
+		m.detailScroll = maxScroll
+	}
+	var b strings.Builder
+	title := fmt.Sprintf("小红书 v%s · 笔记详情", Version)
+	if maxScroll > 0 {
+		title += fmt.Sprintf(" · %d%%", (m.detailScroll*100)/maxScroll)
+	}
+	fmt.Fprintf(&b, "%s  %s\n", styleTitle.Render(title), styleDim.Render("Esc 返回 · o 浏览器打开 · j/k 滚动"))
+	for i := 0; i < bodyH; i++ {
+		idx := m.detailScroll + i
+		if idx < len(lines) {
+			b.WriteString(lines[idx])
+		}
+		b.WriteString("\n")
+	}
+	status := "等待操作"
+	if m.msg != "" {
+		status = m.msg
+	}
+	if m.err != nil {
+		status = styleErr.Render("错误: " + m.err.Error())
+	} else if m.status.Message != "" {
+		status = m.status.Message + " · " + status
+	}
+	if maxScroll > 0 {
+		status = fmt.Sprintf("滚动 %d/%d · %s", m.detailScroll, maxScroll, status)
+	}
+	b.WriteString(clipDisplay(status, width))
+	return padToHeight(b.String(), m.height)
+}
+
+func (m *TUI) detailLines(width int) []string {
+	if m.cursor < 0 || m.cursor >= len(m.notes) {
+		return []string{styleDim.Render("没有可查看的笔记")}
+	}
+	n := m.notes[m.cursor]
+	width = maxInt(width, 12)
+	contentW := maxInt(width-4, 8)
+	var lines []string
+	who := n.Author
+	if who == "" {
+		who = "未知作者"
+	}
+	head := who
+	if n.Type == "video" {
+		head += " · 视频"
+	}
+	if !n.PublishedAt.IsZero() {
+		head += " · " + n.PublishedAt.Local().Format("2006-01-02 15:04")
+	}
+	lines = append(lines, styleTitle.Render(clipDisplay(head, width)))
+	lines = append(lines, styleDim.Render(clipDisplay(fmt.Sprintf(
+		"♥ %d   ★ %d   💬 %d   ↻ %d", n.Likes, n.Collects, n.Comments, n.Shares), width)))
+	lines = append(lines, "")
+
+	title := strings.TrimSpace(n.Title)
+	desc := strings.TrimSpace(n.Desc)
+	if title != "" {
+		for _, l := range wrapDisplayText(title, contentW) {
+			if l == "" {
+				lines = append(lines, "")
+			} else {
+				lines = append(lines, "  "+styleTitle.Render(l))
+			}
+		}
+	}
+	if desc != "" {
+		if title != "" {
+			lines = append(lines, "")
+		}
+		for _, l := range wrapDisplayText(desc, contentW) {
+			if l == "" {
+				lines = append(lines, "")
+			} else {
+				lines = append(lines, "  "+styleContent.Render(l))
+			}
+		}
+	}
+	if title == "" && desc == "" {
+		lines = append(lines, "  "+styleDim.Render("（无文字）"))
+	}
+	if len(n.Tags) > 0 {
+		lines = append(lines, "", styleDim.Render(clipDisplay("  #"+strings.Join(n.Tags, " #"), width)))
+	}
+	if n.Type == "video" {
+		lines = append(lines, styleDim.Render("  媒体: 视频"))
+	} else if len(n.Images) > 0 {
+		lines = append(lines, styleDim.Render(fmt.Sprintf("  媒体: %d 张图片", len(n.Images))))
+	}
+	if n.URL != "" {
+		lines = append(lines, "")
+		lines = append(lines, styleDim.Render("链接: ")+styleURL.Render(clipDisplay(n.URL, maxInt(width-8, 4))))
+	}
+	return lines
+}
+
+func (m *TUI) detailMaxScroll() int {
+	lines := m.detailLines(maxInt(m.width, 10))
+	bodyH := maxInt(m.height-2, 1)
+	return maxInt(len(lines)-bodyH, 0)
+}
+
+func (m *TUI) scrollDetail(delta int) {
+	m.detailScroll += delta
+	if m.detailScroll < 0 {
+		m.detailScroll = 0
+	}
+	if maxScroll := m.detailMaxScroll(); m.detailScroll > maxScroll {
+		m.detailScroll = maxScroll
+	}
+}
+
+func wrapDisplayText(s string, width int) []string {
+	width = maxInt(width, 1)
+	var out []string
+	for _, para := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		para = strings.TrimRight(para, "\r")
+		if para == "" {
+			out = append(out, "")
+			continue
+		}
+		var line strings.Builder
+		w := 0
+		for _, r := range para {
+			rw := lipgloss.Width(string(r))
+			if w > 0 && w+rw > width {
+				out = append(out, line.String())
+				line.Reset()
+				w = 0
+			}
+			line.WriteRune(r)
+			w += rw
+		}
+		if line.Len() > 0 {
+			out = append(out, line.String())
+		}
+	}
+	return out
+}
+
 func noteHeadline(n Note) string {
 	who := n.Author
 	if who == "" {
@@ -346,6 +529,25 @@ func noteHeadline(n Note) string {
 		kind = " ▶"
 	}
 	return fmt.Sprintf("%s%s  ♥%d ★%d 💬%d", who, kind, n.Likes, n.Collects, n.Comments)
+}
+
+func noteListText(n Note) string {
+	title := strings.TrimSpace(n.Title)
+	desc := strings.TrimSpace(n.Desc)
+	switch {
+	case title != "" && desc != "":
+		return strings.ReplaceAll(title+" · "+desc, "\n", " ")
+	case title != "":
+		return strings.ReplaceAll(title, "\n", " ")
+	case desc != "":
+		return strings.ReplaceAll(desc, "\n", " ")
+	case n.Type == "video":
+		return "[视频]"
+	case len(n.Images) > 0 || n.Cover != "":
+		return "[图片]"
+	default:
+		return ""
+	}
 }
 
 func clipDisplay(s string, n int) string {
