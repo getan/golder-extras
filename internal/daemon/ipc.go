@@ -52,13 +52,25 @@ func EnsureToken(s State) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f, err := os.OpenFile(s.Token, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		// A concurrent start won the race: use its token.
-		if b, readErr := os.ReadFile(s.Token); readErr == nil && len(b) > 0 {
-			return string(b), nil
+	f, createErr := os.OpenFile(s.Token, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if createErr != nil {
+		// Another process won the race. Its file can exist for a moment before
+		// the token has been written, so wait for non-empty content instead of
+		// failing daemon startup on the empty window.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			b, readErr := os.ReadFile(s.Token)
+			if readErr == nil && len(b) > 0 {
+				return string(b), nil
+			}
+			if !time.Now().Before(deadline) {
+				if readErr != nil {
+					return "", fmt.Errorf("read concurrent daemon token: %w", readErr)
+				}
+				return "", fmt.Errorf("create daemon token: %w", createErr)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		return "", err
 	}
 	if _, err := f.WriteString(token); err != nil {
 		_ = f.Close()
