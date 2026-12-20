@@ -83,6 +83,15 @@ const composeButtonJS = "(() => {\n" + composeScriptHelper + `
   return {x: r.left + r.width / 2, y: r.top + r.height / 2};
 })()`
 
+const composeMediaConsumedJS = `(() => {
+  const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(d => d.getBoundingClientRect().width > 0);
+  for (const d of dialogs) {
+    const input = d.querySelector('input[type="file"]');
+    if (input) return input.files.length === 0;
+  }
+  return true;
+})()`
+
 // Post composes and publishes a plain-text post in the owned browser. It types
 // into the real compose page and reads the CreateTweet GraphQL response for the
 // new post id, so signing and cookies stay in the page.
@@ -218,6 +227,35 @@ func (b *Browser) attachMedia(ctx context.Context, media []string) error {
 	if err := b.ws.call(ctx, b.sessionID, "DOM.enable", nil, nil); err != nil {
 		return fmt.Errorf("enable DOM: %w", err)
 	}
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt == 0 {
+			time.Sleep(700 * time.Millisecond)
+		}
+		objectID, err := b.composeMediaInputObjectID(ctx)
+		if err != nil {
+			lastErr = err
+			time.Sleep(400 * time.Millisecond)
+			continue
+		}
+		b.drainEvents()
+		if err := b.ws.call(ctx, b.sessionID, "DOM.setFileInputFiles",
+			map[string]any{"files": paths, "objectId": objectID}, nil); err != nil {
+			return fmt.Errorf("attach media: %w", err)
+		}
+		if err := b.waitForTrue(ctx, composeMediaConsumedJS, 2*time.Second); err == nil {
+			return b.waitForMediaFinalize(ctx, len(paths), 120*time.Second)
+		}
+		lastErr = fmt.Errorf("X did not accept the media file selection")
+		time.Sleep(400 * time.Millisecond)
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("X did not accept the media file selection")
+}
+
+func (b *Browser) composeMediaInputObjectID(ctx context.Context) (string, error) {
 	raw, err := b.ws.send(ctx, "Runtime.evaluate", map[string]any{
 		"expression": "(() => {\n" + composeScriptHelper + `
   const editor = findComposeEditor();
@@ -238,7 +276,7 @@ func (b *Browser) attachMedia(ctx context.Context, media []string) error {
 		"returnByValue": false,
 	}, b.sessionID)
 	if err != nil {
-		return fmt.Errorf("find media input: %w", err)
+		return "", fmt.Errorf("find media input: %w", err)
 	}
 	var found struct {
 		Result struct {
@@ -246,14 +284,9 @@ func (b *Browser) attachMedia(ctx context.Context, media []string) error {
 		} `json:"result"`
 	}
 	if json.Unmarshal(raw, &found) != nil || found.Result.ObjectID == "" {
-		return fmt.Errorf("X compose media input was not found")
+		return "", fmt.Errorf("X compose media input was not found")
 	}
-	b.drainEvents()
-	if err := b.ws.call(ctx, b.sessionID, "DOM.setFileInputFiles",
-		map[string]any{"files": paths, "objectId": found.Result.ObjectID}, nil); err != nil {
-		return fmt.Errorf("attach media: %w", err)
-	}
-	return b.waitForMediaFinalize(ctx, len(paths), 90*time.Second)
+	return found.Result.ObjectID, nil
 }
 
 func (b *Browser) waitForMediaFinalize(ctx context.Context, want int, timeout time.Duration) error {
