@@ -15,3 +15,6 @@ daemon.pid
 chrome-profile/
 chrome-login-profile/
 login-cooldown
+
+# Private strategy note: kept locally, never committed or uploaded.
+docs/x-growth-strategy-maximlevoshin.md
