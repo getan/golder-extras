@@ -66,6 +66,9 @@ golder-x deny <id>
 
 - `x_status`: login and browser state
 - `x_home`: the For You timeline
+- `x_replies`: reads replies under any X post `url` (your own or someone
+  else's), with optional `limit` (1-100, default 20); returns each reply's
+  author, handle, text, time_text and own `url`, ready to pass to `x_reply`.
 - `x_post`: takes `text` and/or a `media` array (local image/video paths) and
   returns a confirmation ticket; the person approves it with `golder-x pending`
   / `approve <id>`, then the caller retries with `confirm_id`.

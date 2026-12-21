@@ -43,6 +43,26 @@ type Posted struct {
 	Text string `json:"text"`
 }
 
+// Reply is one comment or reply under an X post. URL is the reply's own
+// status URL, so it can be passed directly to x_reply to answer it.
+type Reply struct {
+	ID       string `json:"id"`
+	Author   string `json:"author"`
+	Handle   string `json:"handle"`
+	Text     string `json:"text"`
+	URL      string `json:"url"`
+	TimeText string `json:"time_text,omitempty"`
+}
+
+// RepliesResult is one post's conversation page as read from X. Replies
+// contains only replies, never the root post.
+type RepliesResult struct {
+	URL       string    `json:"url"`
+	PostID    string    `json:"post_id"`
+	Replies   []Reply   `json:"replies"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
 // Status is the local session and browser view.
 type Status struct {
 	LoggedIn      bool   `json:"logged_in"`

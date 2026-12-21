@@ -14,7 +14,7 @@ never fight over state or start duplicate sessions.
 | `golder-telegram` | Telegram client with a terminal UI | MCP `telegram_*` tools |
 | `golder-netease` | NetEase Cloud Music player with a terminal UI | MCP `netease_*` tools |
 | `golder-bilibili` | Bilibili viewer: 热门, 推荐, 搜索 and playback | MCP `bili_*` tools |
-| `golder-x` | X (Twitter) home timeline reader via a logged-in browser | MCP `x_status`, `x_home` |
+| `golder-x` | X (Twitter) home timeline, replies and posting via a logged-in browser | MCP `x_status`, `x_home`, `x_replies` |
 | `golder-xhs` | Xiaohongshu (小红书) home feed, search and note publishing | MCP `xhs_*` tools |
 | `golder-feishu` | Feishu web messenger reader and sender via a logged-in browser | MCP `feishu_*` tools |
 | `golder-xueqiu` | Xueqiu client: quotes, watchlists, 组合, 动态 | MCP `xueqiu_*` tools |
@@ -247,7 +247,8 @@ the selected post in the browser, and `j`/`k` move.
 or video. MCP exposes `x_post` with the same `media` array; it returns a
 confirmation ticket first. Approve it with `golder-x pending` / `approve <id>`,
 then call again with `confirm_id`. `GOLDER_X_CHROME` overrides the browser
-binary.
+binary. MCP `x_replies` reads replies under any X post URL (yours or someone
+else's) and returns each reply's own URL for `x_reply`.
 
 **Xiaohongshu**
 
@@ -437,7 +438,7 @@ with `connect` register themselves in one step.
 | `golder-telegram` | `[mcp.servers.telegram]` | `telegram_*` (10 tools) |
 | `golder-netease` | `[mcp.servers.netease]` | `netease_*` (19 tools) |
 | `golder-bilibili` | `[mcp.servers.bilibili]` | `bili_status`, `bili_popular`, `bili_search`, `bili_info`, `bili_post` |
-| `golder-x` | `[mcp.servers.x]` | `x_status`, `x_home`, `x_post` |
+| `golder-x` | `[mcp.servers.x]` | `x_status`, `x_home`, `x_post`, `x_replies`, `x_reply` |
 | `golder-xhs` | `[mcp.servers.xhs]` | `xhs_status`, `xhs_home`, `xhs_search`, `xhs_post` |
 | `golder-feishu` | `[mcp.servers.feishu]` | `feishu_status`, `feishu_chats`, `feishu_messages`, `feishu_send` |
 | `golder-xueqiu` | `[mcp.servers.xueqiu]` | `xueqiu_*` (14 tools: quotes, K-line, watchlists, 组合, holdings, 动态, posts, comments, likes) |

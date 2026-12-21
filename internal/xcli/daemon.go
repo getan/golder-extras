@@ -163,6 +163,31 @@ func (d Daemon) Run(ctx context.Context, logf func(string, ...any)) error {
 				logf("home: %d posts", len(res.Posts))
 			}
 			return res, err
+		case "replies":
+			var p repliesParams
+			if err := daemon.DecodeParams(req, &p); err != nil {
+				return nil, err
+			}
+			p.URL = strings.TrimSpace(p.URL)
+			if p.URL == "" {
+				return nil, fmt.Errorf("url is required")
+			}
+			if _, err := replyTargetID(p.URL); err != nil {
+				return nil, err
+			}
+			if p.Limit <= 0 {
+				p.Limit = 20
+			}
+			if p.Limit > 100 {
+				p.Limit = 100
+			}
+			res, err := svc.Replies(ctx, p.URL, p.Limit)
+			if err != nil {
+				logf("replies: %v", err)
+			} else {
+				logf("replies: %d replies", len(res.Replies))
+			}
+			return res, err
 		case "open":
 			var p struct {
 				URL string `json:"url"`
@@ -195,6 +220,11 @@ type replyParams struct {
 	Text      string   `json:"text"`
 	Media     []string `json:"media,omitempty"`
 	ConfirmID string   `json:"confirm_id,omitempty"`
+}
+
+type repliesParams struct {
+	URL   string `json:"url"`
+	Limit int    `json:"limit,omitempty"`
 }
 
 type confirmParams struct {

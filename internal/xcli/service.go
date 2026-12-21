@@ -276,6 +276,22 @@ func (s *Service) Reply(ctx context.Context, targetURL, text string, media []str
 	return posted, nil
 }
 
+// Replies reads the replies under any accessible X post URL.
+func (s *Service) Replies(ctx context.Context, targetURL string, limit int) (RepliesResult, error) {
+	b, err := s.ensureBrowser(ctx)
+	if err != nil {
+		return RepliesResult{}, err
+	}
+	res, err := b.FetchReplies(ctx, targetURL, limit)
+	if err != nil {
+		if isConnectionError(err) {
+			s.dropBrowser()
+		}
+		return RepliesResult{}, err
+	}
+	return res, nil
+}
+
 // Login opens x.com/login in an owned visible Chrome window, replacing a
 // headless browser when needed. The caller polls Status until the person
 // completes the login (including 2FA).
