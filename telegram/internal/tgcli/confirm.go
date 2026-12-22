@@ -33,7 +33,7 @@ type Confirmation struct {
 
 // confirmTTL bounds how long a pending send waits for a human. An unanswered
 // ticket is not a queued message: it expires and the sender must ask again.
-const confirmTTL = 2 * time.Minute
+const confirmTTL = 10 * time.Minute
 
 // Confirmer holds at most a handful of pending confirmations. A small fixed
 // capacity keeps a misbehaving client from filling memory with tickets nobody

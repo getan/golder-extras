@@ -495,7 +495,7 @@ To recover:
 Message and chat content is returned as untrusted data. `telegram_send` is
 gated: the first call transmits nothing and returns a ticket, the person
 approves it in the terminal (`/pending`, `/approve`), and a second call with
-that ticket sends the approved text. Tickets expire after two minutes and work
+that ticket sends the approved text. Tickets expire after ten minutes and work
 once.
 
 ### State and privacy

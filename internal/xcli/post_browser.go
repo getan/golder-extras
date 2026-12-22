@@ -92,6 +92,32 @@ const composeMediaConsumedJS = `(() => {
   return true;
 })()`
 
+// composeStaleJS detects a leftover compose route or dialog from an earlier
+// attempt. Reopening the same compose URL can reuse React state (including
+// the same files in the file input), and setting identical files again does
+// not fire a change event.
+const composeStaleJS = `(() => {
+  if (location.href.indexOf("/compose/post") !== -1) return true;
+  for (const d of document.querySelectorAll('[role="dialog"]')) {
+    if (!(d.getBoundingClientRect().width > 0)) continue;
+    if (d.querySelector('[data-testid="tweetTextarea_0"], [role="textbox"][contenteditable="true"]')) return true;
+    const input = d.querySelector('[data-testid="fileInput"]') || d.querySelector('input[type="file"]');
+    if (input && input.files && input.files.length > 0) return true;
+  }
+  return false;
+})()`
+
+const composeClearFileInputJS = `(() => {
+  for (const d of document.querySelectorAll('[role="dialog"]')) {
+    if (!(d.getBoundingClientRect().width > 0)) continue;
+    const input = d.querySelector('[data-testid="fileInput"]') || d.querySelector('input[type="file"]');
+    if (input) {
+      try { input.value = ""; } catch (e) {}
+    }
+  }
+  return true;
+})()`
+
 // Post composes and publishes a plain-text post in the owned browser. It types
 // into the real compose page and reads the CreateTweet GraphQL response for the
 // new post id, so signing and cookies stay in the page.
@@ -119,6 +145,9 @@ func (b *Browser) publish(ctx context.Context, composePage, text string, media [
 	}
 	if !logged {
 		return Posted{}, ErrLoginRequired
+	}
+	if err := b.resetStaleCompose(ctx); err != nil {
+		return Posted{}, err
 	}
 	b.drainEvents()
 	if err := b.navigate(ctx, composePage); err != nil {
@@ -198,6 +227,31 @@ func (b *Browser) publish(ctx context.Context, composePage, text string, media [
 	return b.waitForCreateTweet(ctx, 20*time.Second, intercept)
 }
 
+// resetStaleCompose leaves a leftover compose dialog or route before a new
+// compose session, so X mounts a fresh dialog with an empty text editor and
+// file input.
+func (b *Browser) resetStaleCompose(ctx context.Context) error {
+	return resetStaleComposeWith(ctx, b.evalValue, b.navigate)
+}
+
+func resetStaleComposeWith(
+	ctx context.Context,
+	eval func(context.Context, string) (json.RawMessage, error),
+	navigate func(context.Context, string) error,
+) error {
+	raw, err := eval(ctx, composeStaleJS)
+	if err != nil {
+		return nil
+	}
+	if string(bytes.TrimSpace(raw)) != "true" {
+		return nil
+	}
+	if err := navigate(ctx, homeURL); err != nil {
+		return fmt.Errorf("reset X compose page: %w", err)
+	}
+	return nil
+}
+
 // attachMedia feeds local files to X's compose file input and waits for each
 // upload to reach its FINALIZE response. It works for images and videos; the
 // browser still performs the actual multipart upload.
@@ -239,6 +293,9 @@ func (b *Browser) attachMedia(ctx context.Context, media []string) error {
 			continue
 		}
 		b.drainEvents()
+		if _, err := b.evalValue(ctx, composeClearFileInputJS); err != nil {
+			return fmt.Errorf("clear media input: %w", err)
+		}
 		if err := b.ws.call(ctx, b.sessionID, "DOM.setFileInputFiles",
 			map[string]any{"files": paths, "objectId": objectID}, nil); err != nil {
 			return fmt.Errorf("attach media: %w", err)
