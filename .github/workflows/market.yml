@@ -1,0 +1,85 @@
+name: publish market catalog
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "market/**"
+      - ".github/workflows/market.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release artifacts into catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, re, subprocess
+          from pathlib import Path
+
+          path = Path("market/market.json")
+          data = json.loads(path.read_text())
+          root = Path(os.environ["RUNNER_TEMP"]) / "golder-market-artifacts"
+          root.mkdir(parents=True, exist_ok=True)
+          for plugin in data["plugins"]:
+              pid = plugin["id"]
+              version = plugin["version"]
+              tag = f"{pid}-v{version}"
+              out = root / pid
+              out.mkdir(parents=True, exist_ok=True)
+              subprocess.run([
+                  "gh", "release", "download", tag,
+                  "--repo", "getan/golder-extras",
+                  "--pattern", f"golder-*_{version}_*.tar.gz",
+                  "--dir", str(out), "--clobber",
+              ], check=True)
+              artifacts = []
+              for archive in sorted(out.glob("*.tar.gz")):
+                  match = re.match(r"^golder-.+_[^_]+_(darwin|linux|windows)_(amd64|arm64)\.tar\.gz$", archive.name)
+                  if not match:
+                      continue
+                  goos, goarch = match.groups()
+                  digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                  artifacts.append({
+                      "os": goos,
+                      "arch": goarch,
+                      "url": f"https://github.com/getan/golder-extras/releases/download/{tag}/{archive.name}",
+                      "sha256": digest,
+                      "size": archive.stat().st_size,
+                  })
+              if not artifacts:
+                  raise SystemExit(f"no release artifacts found for {tag}")
+              plugin["artifacts"] = artifacts
+          path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+          PY
+
+      - name: Sign catalog
+        env:
+          MARKET_SIGNING_KEY: ${{ secrets.GOLDER_MARKET_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$MARKET_SIGNING_KEY"
+          key="$RUNNER_TEMP/golder-market-key.pem"
+          printf '%s' "$MARKET_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -inkey "$key" -rawin \
+            -in market/market.json -out market/market.json.sig
+          rm -f "$key"
+
+      - name: Publish signed catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view market-v1 >/dev/null 2>&1; then
+            gh release create market-v1 --title "Golder extras market" --notes "Signed plugin market catalog"
+          fi
+          gh release upload market-v1 market/market.json market/market.json.sig --clobber

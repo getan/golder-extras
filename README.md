@@ -1,8 +1,9 @@
 # golder-extras
 
-Optional, third-party extensions for [Golder](https://github.com/getan/golder).
-Nothing here ships with Golder, appears in its first-party extension list, or is
-installed by Golder itself.
+Optional extensions for [Golder](https://github.com/getan/golder). Golder's
+plugin market discovers the signed catalog in this repository and can download,
+verify, install, enable, update and completely uninstall these packages from
+the TUI or GUI. Nothing executes merely because the catalog was refreshed.
 
 Each program is a **normal terminal application first**. You can start it, log
 in, and use it without Golder. Golder is one client among others: it talks to
@@ -19,8 +20,10 @@ never fight over state or start duplicate sessions.
 | `golder-feishu` | Feishu web messenger reader and sender via a logged-in browser | MCP `feishu_*` tools |
 | `golder-xueqiu` | Xueqiu client: quotes, watchlists, 组合, 动态 | MCP `xueqiu_*` tools |
 | `golder-weibo` | Weibo reader: 推荐 and 热搜 | MCP `weibo_*` tools |
+| `golder-lark` | Feishu/Lark documents, messages, Sheets, Base and Project work items | MCP `lark_*` tools |
+| `golder-docx` | Workspace-confined Word document reader/writer | MCP `docx_*` tools |
 
-All eight programs are implemented. `golder-telegram` covers text, photos,
+All ten programs are implemented. `golder-telegram` covers text, photos,
 voice notes, audio and files; `golder-netease` covers search, playlists,
 playback, queue and lyrics; `golder-bilibili` covers the popular list, an
 endless recommendation feed, search and video playback; `golder-x` reads the X
@@ -30,7 +33,8 @@ image or video notes through the creator API;
 `golder-feishu` reads the Feishu web messenger conversations and sends messages
 by driving the real web page through a logged-in Chrome profile;
 `golder-xueqiu` covers quotes, K-line, watchlists, 组合广场, holdings and 动态;
-`golder-weibo` covers the 推荐 feed and 热搜. They share the daemon plumbing
+`golder-weibo` covers the 推荐 feed and 热搜; `golder-lark` and `golder-docx`
+are direct MCP helpers. They share the daemon plumbing
 described in
 [docs/architecture.md](docs/architecture.md) and nothing else.
 

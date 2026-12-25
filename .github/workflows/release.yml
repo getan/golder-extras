@@ -26,6 +26,8 @@ on:
       - "x-v*"
       - "xhs-v*"
       - "feishu-v*"
+      - "lark-v*"
+      - "docx-v*"
 
 permissions:
   contents: write
@@ -81,8 +83,16 @@ jobs:
               program=feishu
               version="${tag#feishu-v}"
               ;;
+            lark-v*)
+              program=lark
+              version="${tag#lark-v}"
+              ;;
+            docx-v*)
+              program=docx
+              version="${tag#docx-v}"
+              ;;
             *)
-              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v*, xueqiu-v*, weibo-v*, bilibili-v*, x-v*, xhs-v* or feishu-v*)"
+              echo "::error::tag $tag does not name a program (expected telegram-v*, netease-v*, xueqiu-v*, weibo-v*, bilibili-v*, x-v*, xhs-v*, feishu-v*, lark-v* or docx-v*)"
               exit 1
               ;;
           esac
@@ -102,6 +112,8 @@ jobs:
           VERSION: ${{ steps.resolve.outputs.version }}
         run: |
           set -euo pipefail
+          manifest=""
+          skills=""
           case "$PROGRAM" in
             telegram)
               pkg=github.com/getan/golder-extras/telegram/internal/tgcli
@@ -143,6 +155,20 @@ jobs:
               main=./feishu/cmd/golder-feishu
               readme=feishu/README.md
               ;;
+            lark)
+              pkg=github.com/getan/golder-extras/lark/version
+              main=./lark/cmd/golder-lark
+              readme=lark/README.md
+              manifest=lark/manifest.toml
+              skills=lark/skills
+              ;;
+            docx)
+              pkg=github.com/getan/golder-extras/docx/version
+              main=./docx/cmd/golder-docx
+              readme=docx/README.md
+              manifest=docx/manifest.toml
+              skills=docx/skills
+              ;;
             *)
               echo "::error::no build recipe for program '$PROGRAM'"
               exit 1
@@ -164,6 +190,10 @@ jobs:
               # The program README gets its own name: copying it as README.md
               # collides with the repository README already in the archive.
               cp "$readme" "$out/$name/README-$PROGRAM.md"
+              if [[ -n "$manifest" ]]; then
+                cp "$manifest" "$out/$name/manifest.toml"
+                cp -R "$skills" "$out/$name/skills"
+              fi
               tar -C "$out/$name" -czf "$out/$name.tar.gz" .
               rm -rf "$out/$name" "$out/$bin"
             done

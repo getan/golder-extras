@@ -1,0 +1,15 @@
+[plugin]
+id = "docx"
+version = "1.1.0"
+protocol = "mcp/stdio"
+ui_profile = "generic"
+
+[entry]
+binary = "golder-docx"
+args = ["serve"]
+
+[source]
+transport = "stdio"
+network = false
+call_timeout = "30s"
+allowed_tools = ["docx_read", "docx_create", "docx_edit", "docx_render"]

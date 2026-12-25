@@ -1,0 +1,15 @@
+[plugin]
+id = "lark"
+version = "1.5.73"
+protocol = "mcp/stdio"
+ui_profile = "lark"
+
+[entry]
+binary = "golder-lark"
+args = ["serve"]
+
+[source]
+transport = "stdio"
+network = true
+state_dir = true
+call_timeout = "120s"
