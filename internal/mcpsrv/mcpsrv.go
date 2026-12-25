@@ -63,7 +63,7 @@ func (s *Server) Add(tools ...Tool) {
 				OpenWorldHint:   &openWorld,
 			},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			out, err := tool.Handle(ctx, req.Params.Arguments)
+			out, err := tool.Handle(withCall(ctx, req), req.Params.Arguments)
 			if err != nil {
 				return Error(err), nil
 			}
@@ -73,6 +73,73 @@ func (s *Server) Add(tools ...Tool) {
 			return Result(out), nil
 		})
 	}
+}
+
+// callKey carries the raw MCP request (session, InputResponses, RequestState)
+// to the helpers below without changing every tool handler's signature.
+type callKey struct{}
+
+func withCall(ctx context.Context, req *mcp.CallToolRequest) context.Context {
+	return context.WithValue(ctx, callKey{}, req)
+}
+
+func callFrom(ctx context.Context) *mcp.CallToolRequest {
+	req, _ := ctx.Value(callKey{}).(*mcp.CallToolRequest)
+	return req
+}
+
+// SupportsElicitation reports whether the client for this call advertised MCP
+// elicitation. A server must not return an elicitation request to a client
+// that cannot answer it; callers keep their own fallback result instead.
+func SupportsElicitation(ctx context.Context) bool {
+	req := callFrom(ctx)
+	if req == nil || req.Session == nil {
+		return false
+	}
+	init := req.Session.InitializeParams()
+	if init == nil || init.Capabilities == nil || init.Capabilities.Elicitation == nil {
+		return false
+	}
+	caps := init.Capabilities.Elicitation
+	// Both Form and URL nil is the pre-2025-11-25 spelling of form support; a
+	// URL-only capability cannot answer a form confirmation.
+	return caps.Form != nil || caps.URL == nil
+}
+
+// RequestState returns the opaque state echoed back by the client on a
+// multi-round-trip retry, or "" on the first round.
+func RequestState(ctx context.Context) string {
+	if req := callFrom(ctx); req != nil {
+		return req.Params.RequestState
+	}
+	return ""
+}
+
+// ElicitResponse returns the client's answer to the elicitation named key from
+// a previous round, or nil when the client has not answered yet.
+func ElicitResponse(ctx context.Context, key string) *mcp.ElicitResult {
+	req := callFrom(ctx)
+	if req == nil {
+		return nil
+	}
+	res, _ := req.Params.InputResponses[key].(*mcp.ElicitResult)
+	return res
+}
+
+// InputRequired builds a multi-round-trip tool result (SEP-2322): the client
+// answers every request in InputRequests and retries the tool call with the
+// answers in InputResponses and state in RequestState. Content and
+// StructuredContent must stay empty on this result.
+func InputRequired(state string, requests mcp.InputRequestMap) *mcp.CallToolResult {
+	return &mcp.CallToolResult{InputRequests: requests, RequestState: state}
+}
+
+// ConfirmRequest asks the client's user to approve message as a form-mode
+// confirmation. Read the answer on the retried call with ElicitResponse.
+func ConfirmRequest(state, key, message string) *mcp.CallToolResult {
+	return InputRequired(state, mcp.InputRequestMap{
+		key: &mcp.ElicitParams{Mode: "form", Message: message},
+	})
 }
 
 // Result renders a value as text plus structured content.

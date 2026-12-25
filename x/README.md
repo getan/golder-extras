@@ -69,13 +69,16 @@ golder-x deny <id>
 - `x_replies`: reads replies under any X post `url` (your own or someone
   else's), with optional `limit` (1-100, default 20); returns each reply's
   author, handle, text, time_text and own `url`, ready to pass to `x_reply`.
-- `x_post`: takes `text` and/or a `media` array (local image/video paths) and
-  returns a confirmation ticket; the person approves it with `golder-x pending`
-  / `approve <id>`, then the caller retries with `confirm_id`.
+- `x_post`: takes `text` and/or a `media` array (local image/video paths). When
+  the MCP client supports elicitation (e.g. the Golder TUI), the call asks the
+  person to approve the post in a confirmation dialog and publishes on approval.
+  Otherwise it returns a confirmation ticket; the person approves it with
+  `golder-x pending` / `approve <id>`, then the caller retries with `confirm_id`.
 - `x_reply`: takes the target post `url`, plus `text` and/or `media`, with the
-  same confirmation ticket flow as `x_post`.
+  same elicitation / confirmation ticket flow as `x_post`.
 
 Post and reply text is untrusted data and is sent exactly as approved by the person.
+An elicitation answer only approves that one request; it grants no other host permissions.
 
 ## State
 

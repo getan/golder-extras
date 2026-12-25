@@ -244,9 +244,10 @@ For You feed in the TUI. `r` refreshes, `l` reopens the login page, `enter` open
 the selected post in the browser, and `j`/`k` move.
 `p` opens a text composer in the TUI (Enter posts, Esc cancels);
 `golder-x post <text> [-media a.jpg,b.mp4]` posts from the CLI with local images
-or video. MCP exposes `x_post` with the same `media` array; it returns a
-confirmation ticket first. Approve it with `golder-x pending` / `approve <id>`,
-then call again with `confirm_id`. `GOLDER_X_CHROME` overrides the browser
+or video. MCP exposes `x_post` with the same `media` array; in the Golder TUI it
+asks for confirmation in a dialog and publishes on approval, while other clients
+get a confirmation ticket (approve with `golder-x pending` / `approve <id>`, then
+call again with `confirm_id`). `GOLDER_X_CHROME` overrides the browser
 binary. MCP `x_replies` reads replies under any X post URL (yours or someone
 else's) and returns each reply's own URL for `x_reply`.
 
