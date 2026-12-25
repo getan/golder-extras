@@ -176,9 +176,12 @@ jobs:
           esac
           out=dist
           rm -rf "$out"; mkdir -p "$out"
-          for os in darwin linux; do
+          os_list="darwin linux"
+          if [[ "$PROGRAM" == "docx" ]]; then os_list="darwin linux windows"; fi
+          for os in $os_list; do
             for arch in amd64 arm64; do
               bin="golder-$PROGRAM"
+              if [[ "$os" == "windows" ]]; then bin+=".exe"; fi
               GOOS=$os GOARCH=$arch CGO_ENABLED=0 \
                 go build -trimpath \
                   -ldflags "-s -w -X $pkg.Version=$VERSION" \
