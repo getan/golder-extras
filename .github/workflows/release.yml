@@ -177,7 +177,7 @@ jobs:
           out=dist
           rm -rf "$out"; mkdir -p "$out"
           os_list="darwin linux"
-          if [[ "$PROGRAM" == "docx" ]]; then os_list="darwin linux windows"; fi
+          if [[ "$PROGRAM" == "docx" || "$PROGRAM" == "lark" ]]; then os_list="darwin linux windows"; fi
           for os in $os_list; do
             for arch in amd64 arm64; do
               bin="golder-$PROGRAM"
