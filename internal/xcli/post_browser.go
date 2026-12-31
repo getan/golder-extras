@@ -206,10 +206,10 @@ func (b *Browser) publish(ctx context.Context, composePage, text string, media [
 	// runs; pausing at the response stage keeps the response body available.
 	intercept := false
 	if err := b.ws.call(ctx, b.sessionID, "Fetch.enable", map[string]any{
-		"patterns": []map[string]any{{
-			"urlPattern":   "*CreateTweet*",
-			"requestStage": "Response",
-		}},
+		"patterns": []map[string]any{
+			{"urlPattern": "*CreateTweet*", "requestStage": "Response"},
+			{"urlPattern": "*CreateNoteTweet*", "requestStage": "Response"},
+		},
 	}, nil); err != nil {
 		b.logf("x: enable CreateTweet response interception: %v", err)
 	} else {
@@ -627,7 +627,8 @@ func decodeCDPBody(raw json.RawMessage) ([]byte, bool, error) {
 
 func isCreateTweetResponse(url string) bool {
 	u := strings.ToLower(url)
-	return strings.Contains(u, "/graphql/") && strings.Contains(u, "createtweet")
+	return strings.Contains(u, "/graphql/") &&
+		(strings.Contains(u, "createtweet") || strings.Contains(u, "createnotetweet"))
 }
 
 func replyTargetID(raw string) (string, error) {
@@ -683,7 +684,11 @@ func parseCreateTweet(data []byte) (Posted, bool, error) {
 		}
 		return Posted{}, false, fmt.Errorf("X rejected the post: %s", msg)
 	}
-	result := mapValue(mapValue(mapValue(mapValue(rootMap, "data"), "create_tweet"), "tweet_results"), "result")
+	payload := mapValue(rootMap, "data")
+	result := mapValue(mapValue(mapValue(payload, "create_tweet"), "tweet_results"), "result")
+	if result == nil {
+		result = mapValue(mapValue(mapValue(payload, "create_note_tweet"), "tweet_results"), "result")
+	}
 	if result == nil {
 		return Posted{}, false, nil
 	}

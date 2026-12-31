@@ -36,8 +36,26 @@ func TestIsCreateTweetResponse(t *testing.T) {
 	if !isCreateTweetResponse("https://x.com/i/api/graphql/abc/CreateTweet") {
 		t.Fatal("CreateTweet URL must match")
 	}
+	if !isCreateTweetResponse("https://x.com/i/api/graphql/abc/CreateNoteTweet") {
+		t.Fatal("CreateNoteTweet URL must match")
+	}
 	if isCreateTweetResponse("https://x.com/i/api/graphql/abc/HomeTimeline") {
 		t.Fatal("HomeTimeline URL must not match")
+	}
+}
+
+func TestParseCreateNoteTweet(t *testing.T) {
+	body := `{"data":{"create_note_tweet":{"tweet_results":{"result":{
+      "__typename":"Tweet","rest_id":"456","legacy":{"full_text":"long &amp; text"},
+      "core":{"user_results":{"result":{"core":{"name":"Alice","screen_name":"alice"}}}}
+    }}}}}`
+	posted, ok, err := parseCreateTweet([]byte(body))
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if posted.ID != "456" || posted.URL != "https://x.com/alice/status/456" ||
+		posted.Text != "long & text" {
+		t.Fatalf("posted = %+v", posted)
 	}
 }
 
@@ -69,6 +87,10 @@ func TestParsePausedCreateTweet(t *testing.T) {
 	}
 	if _, ok := parsePausedCreateTweet(json.RawMessage(`{"requestId":"job-2","request":{"url":"https://x.com/i/api/graphql/abc/HomeTimeline"}}`)); ok {
 		t.Fatal("HomeTimeline must not match paused CreateTweet")
+	}
+	params = json.RawMessage(`{"requestId":"job-3","request":{"url":"https://x.com/i/api/graphql/abc/CreateNoteTweet","method":"POST"},"responseStatusCode":200}`)
+	if got, ok := parsePausedCreateTweet(params); !ok || got.RequestID != "job-3" {
+		t.Fatalf("paused CreateNoteTweet = %+v ok=%v", got, ok)
 	}
 }
 
